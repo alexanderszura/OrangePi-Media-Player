@@ -9,14 +9,6 @@
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/alexanderszura/OrangePi-Media-Player/releases/latest/download/latest.json"
-      ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEzQzBDNTZFQ0ZEQTIwNjYKUldSbUlOclBic1hBRThVSVM4elFOd0ltUEVtdjNmQ0lMY05YTForVUZURmVJZWFubXg3WGxmcGwK"
-    }
-  },
   "app": {
     "windows": [
       {
@@ -24,67 +16,12 @@
         "title": "Pigeon",
         "width": 800,
         "height": 600,
-        "fullscreen": true,
-        "devtools": true
+        "fullscreen": true
       }
-    ],
-    "security": {
-      "csp": {
-        "default-src": [
-          "'self'",
-          "ipc:",
-          "http://ipc.localhost",
-          "https://ipc.localhost"
-        ],
-        "img-src": [
-          "'self'",
-          "asset:",
-          "http://asset.localhost",
-          "https://asset.localhost",
-          "https://image.tmdb.org",
-          "https://images.igdb.com",
-          "data:"
-        ],
-        "media-src": [
-          "'self'",
-          "asset:",
-          "http://asset.localhost",
-          "https://asset.localhost"
-        ],
-        "connect-src": [
-          "'self'",
-          "ipc:",
-          "http://ipc.localhost",
-          "https://ipc.localhost",
-          "https://api.themoviedb.org",
-          "https://api.igdb.com"
-        ],
-        "style-src": [
-          "'self'",
-          "'unsafe-inline'"
-        ],
-        "script-src": [
-          "'self'",
-          "'unsafe-inline'"
-        ],
-        "frame-src": [
-          "'self'",
-          "asset:",
-          "http://asset.localhost",
-          "https://asset.localhost",
-          "https:"
-        ]
-      },
-      "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "**"
-        ]
-      }
-    }
+    ]
   },
   "bundle": {
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "active": true,
     "targets": "all",
     "icon": [

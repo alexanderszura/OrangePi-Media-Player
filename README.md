@@ -1,2 +1,0 @@
-# OrangePi-Media-Player
-
