@@ -1,32 +1,58 @@
 import { useLoaderData, useNavigate } from "react-router-dom";
 import { fetchSeasonInfo, mediaImagePath } from "../../api";
 import { MediaDetails, SeasonDetails } from "../../responses";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { EpisodeCard } from "../../components/episodeCard";
-import { FaArrowLeft } from "react-icons/fa6";
+import { FaArrowLeft, FaDownload } from "react-icons/fa6";
 import "../../styles/detail.css";
 import TVDropdown from "../../components/dropdown";
 import { MediaIdentifier, useDataProvider, WatchProgress } from "../../dataContext";
+import {
+    MediaAvailability,
+    getTvSeasonStatus,
+    requestTvDownload,
+} from "../../mediaStack";
 
 export default function TVDetails() {
     const titleInfo = useLoaderData() as MediaDetails;
     const navigate = useNavigate();
     const { getLatestTV, getSeasonWatched } = useDataProvider();
-    
+
     const [season, setSeason] = useState<SeasonDetails | null>(null);
     const [seasonNumber, setSeasonNumber] = useState(1);
     const [episodeProgressMap, setEpisodeProgressMap] = useState<Map<number, WatchProgress>>(new Map());
-    const [latest, setLatest] = useState<MediaIdentifier | null>()
+    const [episodeAvailabilityMap, setEpisodeAvailabilityMap] = useState<Map<number, MediaAvailability>>(new Map());
+    const [latest, setLatest] = useState<MediaIdentifier | null>(null);
+    const [seasonDownloadBusy, setSeasonDownloadBusy] = useState(false);
+    const [seasonDownloadNotice, setSeasonDownloadNotice] = useState<string | null>(null);
 
     useEffect(() => {
         const loadLatest = async () => {
-            setLatest(await getLatestTV(titleInfo.id));
-
-            setSeasonNumber(latest?.season ?? 1);
+            const latestTv = await getLatestTV(titleInfo.id);
+            setLatest(latestTv);
+            if (latestTv?.season != null) {
+                setSeasonNumber(latestTv.season);
+            } else {
+                const firstSeason = titleInfo.seasons?.find((s) => s.season_number > 0)?.season_number
+                    ?? titleInfo.seasons?.[0]?.season_number
+                    ?? 1;
+                setSeasonNumber(firstSeason);
+            }
         };
 
-        loadLatest();
-    }, [titleInfo.id]);
+        void loadLatest();
+    }, [titleInfo.id, titleInfo.seasons, getLatestTV]);
+
+    const refreshSeasonAvailability = useCallback(async () => {
+        try {
+            const statuses = await getTvSeasonStatus(titleInfo.id, seasonNumber, titleInfo.title);
+            setEpisodeAvailabilityMap(
+                new Map(statuses.map((item) => [item.episode_number, item.availability]))
+            );
+        } catch {
+            // Keep previous state on transient errors
+        }
+    }, [titleInfo.id, titleInfo.title, seasonNumber]);
 
     useEffect(() => {
         const load = async () => {
@@ -38,16 +64,44 @@ export default function TVDetails() {
             setSeason(seasonData);
             setEpisodeProgressMap(new Map(
                 progress
-                    .filter(item => item.episode != null)
-                    .map(item => [item.episode as number, item])
+                    .filter((item) => item.episode != null)
+                    .map((item) => [item.episode as number, item])
             ));
+            await refreshSeasonAvailability();
         };
 
-        load();
-    }, [titleInfo.id, seasonNumber]);
+        setSeasonDownloadNotice(null);
+        void load();
+    }, [titleInfo.id, seasonNumber, getSeasonWatched, refreshSeasonAvailability]);
+
+    // Poll while any episode in this season is actively downloading or monitored
+    useEffect(() => {
+        const hasPending = Array.from(episodeAvailabilityMap.values()).some(
+            (a) => a.state === "downloading" || a.state === "monitored"
+        );
+        if (!hasPending) return;
+
+        const timer = window.setInterval(() => {
+            void refreshSeasonAvailability();
+        }, 5000);
+        return () => window.clearInterval(timer);
+    }, [episodeAvailabilityMap, refreshSeasonAvailability]);
+
+    const handleDownloadSeason = async () => {
+        setSeasonDownloadBusy(true);
+        setSeasonDownloadNotice(null);
+        try {
+            const res = await requestTvDownload(titleInfo.id, seasonNumber, null);
+            setSeasonDownloadNotice(res.message);
+            await refreshSeasonAvailability();
+        } catch (err) {
+            setSeasonDownloadNotice(String(err));
+        } finally {
+            setSeasonDownloadBusy(false);
+        }
+    };
 
     const seasonCount = titleInfo.seasons?.length ?? 0;
-
     const image = mediaImagePath(titleInfo.poster_path ?? titleInfo.backdrop_path);
 
     return (
@@ -80,25 +134,50 @@ export default function TVDetails() {
 
                 <p className="detail-overview">{titleInfo.overview}</p>
 
-                {latest && <button className="continue-button" onClick={() => navigate(`/play/tv/${titleInfo.id}/${latest?.season}/${latest?.episode}`, { state: { continue: true } })} >
-                    Continue Watching
-                </button>}
+                {latest && (
+                    <button
+                        className="continue-button"
+                        onClick={() =>
+                            navigate(
+                                `/play/tv/${titleInfo.id}/${latest.season}/${latest.episode}`,
+                                { state: { continue: true } }
+                            )
+                        }
+                    >
+                        Continue Watching (S{String(latest.season ?? 1).padStart(2, "0")}E{String(latest.episode ?? 1).padStart(2, "0")})
+                    </button>
+                )}
 
                 <div className="episodes-header">
                     <h2>Episodes</h2>
 
-                    <TVDropdown
-                        // className="select"
-                        value={seasonNumber}
-                        onChange={setSeasonNumber}
-                        options={
-                            titleInfo.seasons?.map(season => ({
-                                label: season.name,
-                                value: season.season_number
-                            })) ?? []
-                        }
-                    />
+                    <div className="episodes-header__controls">
+                        <button
+                            type="button"
+                            className="season-download-button"
+                            onClick={handleDownloadSeason}
+                            disabled={seasonDownloadBusy}
+                        >
+                            <FaDownload />
+                            {seasonDownloadBusy ? "Requesting..." : "Download Season"}
+                        </button>
+
+                        <TVDropdown
+                            value={seasonNumber}
+                            onChange={setSeasonNumber}
+                            options={
+                                titleInfo.seasons?.map((s) => ({
+                                    label: s.name,
+                                    value: s.season_number
+                                })) ?? []
+                            }
+                        />
+                    </div>
                 </div>
+
+                {seasonDownloadNotice && (
+                    <p className="season-download-notice">{seasonDownloadNotice}</p>
+                )}
 
                 <h3> {season?.name} </h3>
 
@@ -123,6 +202,8 @@ export default function TVDetails() {
                                 episode={e}
                                 details={titleInfo}
                                 progress={episodeProgressMap.get(e.episode_number)}
+                                availability={episodeAvailabilityMap.get(e.episode_number) ?? null}
+                                onStatusRefresh={refreshSeasonAvailability}
                             />
                         ))
                     )}

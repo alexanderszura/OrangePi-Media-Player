@@ -1,0 +1,235 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export interface AppConfig {
+  media_dir: string;
+  radarr_url: string;
+  radarr_api_key: string;
+  sonarr_url: string;
+  sonarr_api_key: string;
+  player_command: string;
+  player_extra_args: string;
+}
+
+export type AvailabilityState =
+  | "available"
+  | "downloading"
+  | "monitored"
+  | "not_found";
+
+export interface MediaAvailability {
+  state: AvailabilityState;
+  file_path: string | null;
+  progress: number | null;
+  status_text: string | null;
+  size_bytes: number | null;
+  arr_id: number | null;
+}
+
+export interface EpisodeAvailability {
+  season_number: number;
+  episode_number: number;
+  availability: MediaAvailability;
+}
+
+export interface LibraryItem {
+  id: number;
+  media_type: "movie" | "tv";
+  title: string;
+  release_date: string | null;
+  poster_path: string | null;
+  backdrop_path: string | null;
+  overview: string | null;
+  vote_average: number | null;
+}
+
+export interface ServiceHealth {
+  configured: boolean;
+  reachable: boolean;
+  version: string | null;
+  message: string;
+}
+
+export interface StackStatus {
+  media_dir_exists: boolean;
+  media_dir: string;
+  radarr: ServiceHealth;
+  sonarr: ServiceHealth;
+  player_detected: string | null;
+  player_message: string;
+}
+
+export interface DownloadRequestResult {
+  started: boolean;
+  message: string;
+}
+
+export interface DiscoveredKeys {
+  radarr_api_key: string | null;
+  sonarr_api_key: string | null;
+}
+
+export interface PlayLocalMediaRequest {
+  mediaId: number;
+  mediaType: "movie" | "tv";
+  season?: number | null;
+  episode?: number | null;
+  filePath: string;
+  startTime?: number | null;
+  title?: string | null;
+  releaseDate?: string | null;
+  posterPath?: string | null;
+  backdropPath?: string | null;
+}
+
+export interface PlaybackResult {
+  completed: boolean;
+  time_watched: number;
+  total_time: number;
+  player_used: string;
+}
+
+const DEFAULT_CONFIG: AppConfig = {
+  media_dir: "/data/media",
+  radarr_url: "http://localhost:7878",
+  radarr_api_key: "",
+  sonarr_url: "http://localhost:8989",
+  sonarr_api_key: "",
+  player_command: "auto",
+  player_extra_args: "",
+};
+
+const NOT_FOUND: MediaAvailability = {
+  state: "not_found",
+  file_path: null,
+  progress: null,
+  status_text: null,
+  size_bytes: null,
+  arr_id: null,
+};
+
+export async function getAppConfig(): Promise<AppConfig> {
+  if (!isTauri()) return DEFAULT_CONFIG;
+  return await invoke<AppConfig>("get_app_config");
+}
+
+export async function saveAppConfig(config: AppConfig): Promise<AppConfig> {
+  if (!isTauri()) return config;
+  return await invoke<AppConfig>("save_app_config", { config });
+}
+
+export async function discoverLocalArrKeys(): Promise<DiscoveredKeys> {
+  if (!isTauri()) {
+    return { radarr_api_key: null, sonarr_api_key: null };
+  }
+  return await invoke<DiscoveredKeys>("discover_local_arr_keys");
+}
+
+export async function testMediaStack(): Promise<StackStatus> {
+  if (!isTauri()) {
+    return {
+      media_dir_exists: false,
+      media_dir: DEFAULT_CONFIG.media_dir,
+      radarr: {
+        configured: false,
+        reachable: false,
+        version: null,
+        message: "Requires desktop Tauri runtime",
+      },
+      sonarr: {
+        configured: false,
+        reachable: false,
+        version: null,
+        message: "Requires desktop Tauri runtime",
+      },
+      player_detected: null,
+      player_message: "External system player requires Tauri runtime",
+    };
+  }
+  return await invoke<StackStatus>("test_media_stack");
+}
+
+export async function getMovieMediaStatus(
+  tmdbId: number,
+  title?: string | null,
+  releaseDate?: string | null,
+): Promise<MediaAvailability> {
+  if (!isTauri()) return NOT_FOUND;
+  return await invoke<MediaAvailability>("get_movie_media_status", {
+    tmdbId,
+    title: title ?? null,
+    releaseDate: releaseDate ?? null,
+  });
+}
+
+export async function getTvSeasonStatus(
+  tmdbId: number,
+  seasonNumber: number,
+  title?: string | null,
+): Promise<EpisodeAvailability[]> {
+  if (!isTauri()) return [];
+  return await invoke<EpisodeAvailability[]>("get_tv_season_status", {
+    tmdbId,
+    seasonNumber,
+    title: title ?? null,
+  });
+}
+
+export async function getEpisodeMediaStatus(
+  tmdbId: number,
+  seasonNumber: number,
+  episodeNumber: number,
+  title?: string | null,
+): Promise<MediaAvailability> {
+  if (!isTauri()) return NOT_FOUND;
+  return await invoke<MediaAvailability>("get_episode_media_status", {
+    tmdbId,
+    seasonNumber,
+    episodeNumber,
+    title: title ?? null,
+  });
+}
+
+export async function requestMovieDownload(
+  tmdbId: number,
+): Promise<DownloadRequestResult> {
+  if (!isTauri()) {
+    throw new Error("Downloads require the desktop Tauri runtime.");
+  }
+  return await invoke<DownloadRequestResult>("request_movie_download", {
+    tmdbId,
+  });
+}
+
+export async function requestTvDownload(
+  tmdbId: number,
+  seasonNumber: number,
+  episodeNumber?: number | null,
+): Promise<DownloadRequestResult> {
+  if (!isTauri()) {
+    throw new Error("Downloads require the desktop Tauri runtime.");
+  }
+  return await invoke<DownloadRequestResult>("request_tv_download", {
+    tmdbId,
+    seasonNumber,
+    episodeNumber: episodeNumber ?? null,
+  });
+}
+
+export async function getDownloadedLibrary(): Promise<LibraryItem[]> {
+  if (!isTauri()) return [];
+  return await invoke<LibraryItem[]>("get_downloaded_library");
+}
+
+export async function playLocalMedia(
+  request: PlayLocalMediaRequest,
+): Promise<PlaybackResult> {
+  if (!isTauri()) {
+    throw new Error("Native system playback requires the Tauri desktop app.");
+  }
+  return await invoke<PlaybackResult>("play_local_media", { request });
+}
+
+export async function stopExternalPlayer(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("stop_external_player");
+}

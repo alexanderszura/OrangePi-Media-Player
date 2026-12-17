@@ -4,14 +4,17 @@ import "./episodeCard.css";
 import { useNavigate } from "react-router-dom";
 import { PlayButton } from "./playButton";
 import { WatchProgress } from "../dataContext";
+import { MediaAvailability } from "../mediaStack";
 
 interface EpisodeCardProps {
     details: MediaDetails
     episode: SeasonEpisode
     progress?: WatchProgress
+    availability?: MediaAvailability | null
+    onStatusRefresh?: () => void
 }
 
-export function EpisodeCard({ episode, details, progress }: EpisodeCardProps) {
+export function EpisodeCard({ episode, details, progress, availability, onStatusRefresh }: EpisodeCardProps) {
   const imageUrl = mediaImagePath(episode.still_path);
 
   const navigate = useNavigate();
@@ -49,9 +52,22 @@ export function EpisodeCard({ episode, details, progress }: EpisodeCardProps) {
         <div className="episode-info">
             <h3 className="episode-name">{episode.name}</h3>
 
-            {episode.runtime ? (
-                <span className="episode-runtime">{episode.runtime} min</span>
-            ) : null}
+            <div className="episode-meta-row">
+                {episode.runtime ? (
+                    <span className="episode-runtime">{episode.runtime} min</span>
+                ) : null}
+                {availability?.state === "available" && (
+                    <span className="badge badge--accent">Downloaded</span>
+                )}
+                {availability?.state === "downloading" && (
+                    <span className="badge">
+                        Downloading{availability.progress != null ? ` ${Math.round(availability.progress)}%` : "..."}
+                    </span>
+                )}
+                {availability?.state === "monitored" && (
+                    <span className="badge">Searching...</span>
+                )}
+            </div>
 
             {episode.overview && (
                 <p className="episode-overview">
@@ -61,7 +77,12 @@ export function EpisodeCard({ episode, details, progress }: EpisodeCardProps) {
         </div>
 
         <div onClick={(e) => e.stopPropagation()}>
-            <PlayButton type="tv" details={fullDetails} />
+            <PlayButton
+                type="tv"
+                details={fullDetails}
+                availability={availability}
+                onStatusRefresh={onStatusRefresh}
+            />
         </div>
     </div>
   );

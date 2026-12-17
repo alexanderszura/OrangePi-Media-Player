@@ -75,6 +75,13 @@
   text-overflow: ellipsis;
 }
 
+.episode-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .episode-runtime {
   font-size: 0.8rem;
   color: var(--text-faint);

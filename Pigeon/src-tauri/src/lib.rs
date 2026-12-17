@@ -1,4 +1,6 @@
+mod arr;
 mod database;
+mod player;
 mod update;
 
 use std::sync::Mutex;
@@ -18,6 +20,7 @@ pub fn run() {
             let conn = database::init_db(&db_path).expect("Failed to initialize database");
 
             app.manage(database::Database(Mutex::new(conn)));
+            app.manage(player::ActivePlayer::default());
 
             Ok(())
         })
@@ -33,6 +36,18 @@ pub fn run() {
             database::get_watched_tv_season,
             database::get_latest_unfinished,
             database::get_latest_watched,
+            database::get_app_config,
+            database::save_app_config,
+            arr::discover_local_arr_keys,
+            arr::test_media_stack,
+            arr::get_movie_media_status,
+            arr::get_tv_season_status,
+            arr::get_episode_media_status,
+            arr::request_movie_download,
+            arr::request_tv_download,
+            arr::get_downloaded_library,
+            player::play_local_media,
+            player::stop_external_player,
             update::check_device_update,
             update::update
         ])
