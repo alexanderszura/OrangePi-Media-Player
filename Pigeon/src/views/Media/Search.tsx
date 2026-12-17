@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import "../../styles/search.css";
-import { FaArrowLeftLong, FaArrowRightLong, FaGear } from "react-icons/fa6";
+import { FaArrowLeftLong, FaArrowRightLong, FaDownload, FaGear } from "react-icons/fa6";
 import * as API from "../../api";
 import { SearchResult } from "../../responses";
 import Keyboard from "../../components/keyboardCard.tsx";
 import { MediaCard } from "../../components/mediaCard.tsx";
 import { getCurrentVersion } from "../../updater.ts";
 import { MediaIdentifier, useDataProvider, WatchProgress } from "../../dataContext.tsx";
-import { getDownloadedLibrary } from "../../mediaStack.ts";
+import { getDownloadedLibrary, getDownloadsOverview } from "../../mediaStack.ts";
 
 export default function Search() {
     const navigate = useNavigate();
     const [search, setSearch] = useState("");
     const [media, setMedia] = useState<SearchResult[]>([]);
     const [homeHeading, setHomeHeading] = useState("Continue Watching");
+    const [activeDownloadCount, setActiveDownloadCount] = useState(0);
     const [page, setPage] = useState(0);
     const [version, setVersion] = useState("");
     const [watchProgressMap, setWatchProgressMap] = useState<Map<string, WatchProgress>>(new Map());
@@ -22,6 +23,9 @@ export default function Search() {
 
     useEffect(() => {
         getCurrentVersion().then(setVersion);
+        getDownloadsOverview()
+            .then((overview) => setActiveDownloadCount(overview.active.length))
+            .catch(() => {});
     }, []);
 
     const MAX_TITLES_PER_PAGE = 15;
@@ -124,15 +128,31 @@ export default function Search() {
             <div className="search-panel">
                 <div className="search-panel-header">
                     <h1 className="search-heading">Search TV & Movies</h1>
-                    <button
-                        type="button"
-                        className="icon-button"
-                        aria-label="Media stack and player settings"
-                        title="Settings"
-                        onClick={() => navigate("/settings")}
-                    >
-                        <FaGear />
-                    </button>
+                    <div className="search-panel-actions">
+                        <button
+                            type="button"
+                            className="icon-button search-downloads-btn"
+                            aria-label="Downloads"
+                            title="Downloads"
+                            onClick={() => navigate("/downloads")}
+                        >
+                            <FaDownload />
+                            {activeDownloadCount > 0 && (
+                                <span className="search-downloads-badge">
+                                    {activeDownloadCount}
+                                </span>
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            className="icon-button"
+                            aria-label="Media stack and player settings"
+                            title="Settings"
+                            onClick={() => navigate("/settings")}
+                        >
+                            <FaGear />
+                        </button>
+                    </div>
                 </div>
                 <input
                     id="search"

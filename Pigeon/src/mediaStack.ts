@@ -233,3 +233,69 @@ export async function stopExternalPlayer(): Promise<void> {
   if (!isTauri()) return;
   await invoke("stop_external_player");
 }
+
+export interface ActiveDownloadItem {
+  queue_id: number;
+  source: "radarr" | "sonarr" | string;
+  media_type: "movie" | "tv" | string;
+  tmdb_id: number | null;
+  title: string;
+  subtitle: string | null;
+  progress: number;
+  size_bytes: number;
+  size_left_bytes: number;
+  status: string;
+  time_left: string | null;
+}
+
+export interface DownloadedMediaItem {
+  key: string;
+  source: "radarr" | "sonarr" | "local" | string;
+  media_type: "movie" | "tv" | string;
+  tmdb_id: number | null;
+  title: string;
+  subtitle: string | null;
+  season_number: number | null;
+  episode_number: number | null;
+  poster_path: string | null;
+  file_path: string | null;
+  size_bytes: number | null;
+  arr_item_id: number | null;
+  arr_file_id: number | null;
+}
+
+export interface DownloadsOverview {
+  active: ActiveDownloadItem[];
+  downloaded: DownloadedMediaItem[];
+}
+
+export interface DeleteMediaRequest {
+  source: string;
+  arrItemId?: number | null;
+  arrFileId?: number | null;
+  filePath?: string | null;
+}
+
+export async function getDownloadsOverview(): Promise<DownloadsOverview> {
+  if (!isTauri()) return { active: [], downloaded: [] };
+  return await invoke<DownloadsOverview>("get_downloads_overview");
+}
+
+export async function deleteDownloadedMedia(
+  request: DeleteMediaRequest,
+): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("Deleting files requires the desktop Tauri runtime.");
+  }
+  return await invoke<string>("delete_downloaded_media", { request });
+}
+
+export async function cancelActiveDownload(
+  source: string,
+  queueId: number,
+): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("Canceling downloads requires the desktop Tauri runtime.");
+  }
+  return await invoke<string>("cancel_active_download", { source, queueId });
+}

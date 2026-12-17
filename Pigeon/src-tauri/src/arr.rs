@@ -107,6 +107,7 @@ struct QualityProfile {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RadarrMovieFile {
+    id: Option<i64>,
     path: Option<String>,
     relative_path: Option<String>,
     size: Option<u64>,
@@ -143,11 +144,14 @@ struct QueuePage<T> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RadarrQueueRecord {
+    id: i64,
     movie_id: Option<i64>,
+    title: Option<String>,
     size: Option<f64>,
     sizeleft: Option<f64>,
     status: Option<String>,
     timeleft: Option<String>,
+    movie: Option<RadarrMovie>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,6 +177,7 @@ struct SonarrSeries {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SonarrEpisodeFile {
+    id: Option<i64>,
     path: Option<String>,
     relative_path: Option<String>,
     size: Option<u64>,
@@ -182,6 +187,7 @@ struct SonarrEpisodeFile {
 #[serde(rename_all = "camelCase")]
 struct SonarrEpisode {
     id: i64,
+    title: Option<String>,
     season_number: i64,
     episode_number: i64,
     has_file: Option<bool>,
@@ -192,12 +198,16 @@ struct SonarrEpisode {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SonarrQueueRecord {
+    id: i64,
     series_id: Option<i64>,
     episode_id: Option<i64>,
+    title: Option<String>,
     size: Option<f64>,
     sizeleft: Option<f64>,
     status: Option<String>,
     timeleft: Option<String>,
+    series: Option<SonarrSeries>,
+    episode: Option<SonarrEpisode>,
 }
 
 fn build_client() -> Result<Client, String> {
@@ -1468,4 +1478,479 @@ pub async fn get_downloaded_library(
     }
 
     Ok(items)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActiveDownloadItem {
+    pub queue_id: i64,
+    pub source: String,
+    pub media_type: String,
+    pub tmdb_id: Option<i64>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub progress: f64,
+    pub size_bytes: u64,
+    pub size_left_bytes: u64,
+    pub status: String,
+    pub time_left: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadedMediaItem {
+    pub key: String,
+    pub source: String,
+    pub media_type: String,
+    pub tmdb_id: Option<i64>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub season_number: Option<i64>,
+    pub episode_number: Option<i64>,
+    pub poster_path: Option<String>,
+    pub file_path: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub arr_item_id: Option<i64>,
+    pub arr_file_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadsOverview {
+    pub active: Vec<ActiveDownloadItem>,
+    pub downloaded: Vec<DownloadedMediaItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteMediaRequest {
+    pub source: String,
+    pub arr_item_id: Option<i64>,
+    pub arr_file_id: Option<i64>,
+    pub file_path: Option<String>,
+}
+
+fn canonical_path_key(path: &str) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| PathBuf::from(path))
+        .to_string_lossy()
+        .to_string()
+}
+
+fn safe_delete_file_in_media_dir(media_dir: &str, file_path: &str) -> Result<bool, String> {
+    let target = Path::new(file_path);
+    if !target.exists() {
+        return Ok(false);
+    }
+
+    let canon_media = fs::canonicalize(media_dir)
+        .map_err(|e| format!("Cannot resolve media directory {media_dir}: {e}"))?;
+    let canon_target = fs::canonicalize(target)
+        .map_err(|e| format!("Cannot resolve target file {file_path}: {e}"))?;
+
+    if !canon_target.starts_with(&canon_media) {
+        return Err(format!(
+            "Refusing to delete file outside media directory: {file_path}"
+        ));
+    }
+
+    fs::remove_file(&canon_target)
+        .map_err(|e| format!("Failed to delete {file_path}: {e}"))?;
+
+    // Clean up an empty parent folder if it sits strictly inside movies/ or tv/
+    if let Some(parent) = canon_target.parent() {
+        let movies_dir = canon_media.join("movies");
+        let tv_dir = canon_media.join("tv");
+        if parent != canon_media && parent != movies_dir && parent != tv_dir {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_downloads_overview(
+    db: tauri::State<'_, Database>,
+) -> Result<DownloadsOverview, String> {
+    let config = get_config(&db)?;
+    let client = build_client()?;
+
+    let mut active: Vec<ActiveDownloadItem> = Vec::new();
+    let mut downloaded: Vec<DownloadedMediaItem> = Vec::new();
+    let mut tracked_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. Radarr queue + downloaded movies
+    if has_arr_credentials(&config.radarr_url, &config.radarr_api_key) {
+        let base = config.radarr_url.trim_end_matches('/');
+
+        if let Ok(resp) = client
+            .get(format!("{base}/api/v3/queue?pageSize=200&includeMovie=true"))
+            .header("X-Api-Key", &config.radarr_api_key)
+            .send()
+            .await
+        {
+            if let Ok(queue) = resp.json::<QueuePage<RadarrQueueRecord>>().await {
+                for rec in queue.records {
+                    let progress = compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0);
+                    let title = rec
+                        .movie
+                        .as_ref()
+                        .map(|m| m.title.clone())
+                        .or_else(|| rec.title.clone())
+                        .unwrap_or_else(|| "Movie Download".to_string());
+                    let subtitle = rec.movie.as_ref().and_then(|_| rec.title.clone());
+
+                    active.push(ActiveDownloadItem {
+                        queue_id: rec.id,
+                        source: "radarr".to_string(),
+                        media_type: "movie".to_string(),
+                        tmdb_id: rec.movie.as_ref().map(|m| m.tmdb_id),
+                        title,
+                        subtitle,
+                        progress,
+                        size_bytes: rec.size.unwrap_or(0.0).max(0.0) as u64,
+                        size_left_bytes: rec.sizeleft.unwrap_or(0.0).max(0.0) as u64,
+                        status: rec.status.unwrap_or_else(|| "downloading".to_string()),
+                        time_left: rec.timeleft.filter(|t| !t.trim().is_empty()),
+                    });
+                }
+            }
+        }
+
+        if let Ok(resp) = client
+            .get(format!("{base}/api/v3/movie"))
+            .header("X-Api-Key", &config.radarr_api_key)
+            .send()
+            .await
+        {
+            if let Ok(movies) = resp.json::<Vec<RadarrMovie>>().await {
+                for m in movies {
+                    if !m.has_file.unwrap_or(false) {
+                        continue;
+                    }
+                    let file_path = resolve_container_path(
+                        &config.media_dir,
+                        m.movie_file.as_ref().and_then(|f| f.path.as_deref()),
+                        m.path.as_deref(),
+                        m.movie_file
+                            .as_ref()
+                            .and_then(|f| f.relative_path.as_deref()),
+                    );
+                    if let Some(ref p) = file_path {
+                        tracked_paths.insert(canonical_path_key(p));
+                    }
+                    let size_bytes = m
+                        .movie_file
+                        .as_ref()
+                        .and_then(|f| f.size)
+                        .or_else(|| file_path.as_ref().and_then(|p| fs::metadata(p).ok().map(|md| md.len())));
+
+                    downloaded.push(DownloadedMediaItem {
+                        key: format!("radarr-movie-{}", m.id),
+                        source: "radarr".to_string(),
+                        media_type: "movie".to_string(),
+                        tmdb_id: Some(m.tmdb_id),
+                        title: m.title,
+                        subtitle: m.year.map(|y| y.to_string()),
+                        season_number: None,
+                        episode_number: None,
+                        poster_path: extract_image(m.images.as_deref(), "poster"),
+                        file_path,
+                        size_bytes,
+                        arr_item_id: Some(m.id),
+                        arr_file_id: m.movie_file.and_then(|f| f.id),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Sonarr queue + downloaded episodes
+    if has_arr_credentials(&config.sonarr_url, &config.sonarr_api_key) {
+        let base = config.sonarr_url.trim_end_matches('/');
+
+        if let Ok(resp) = client
+            .get(format!(
+                "{base}/api/v3/queue?pageSize=200&includeSeries=true&includeEpisode=true"
+            ))
+            .header("X-Api-Key", &config.sonarr_api_key)
+            .send()
+            .await
+        {
+            if let Ok(queue) = resp.json::<QueuePage<SonarrQueueRecord>>().await {
+                for rec in queue.records {
+                    let progress = compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0);
+                    let title = rec
+                        .series
+                        .as_ref()
+                        .map(|s| s.title.clone())
+                        .or_else(|| rec.title.clone())
+                        .unwrap_or_else(|| "TV Download".to_string());
+                    let subtitle = match &rec.episode {
+                        Some(ep) => Some(match &ep.title {
+                            Some(ep_title) if !ep_title.is_empty() => format!(
+                                "S{:02}E{:02} — {}",
+                                ep.season_number, ep.episode_number, ep_title
+                            ),
+                            _ => format!("S{:02}E{:02}", ep.season_number, ep.episode_number),
+                        }),
+                        None => rec.title.clone(),
+                    };
+
+                    active.push(ActiveDownloadItem {
+                        queue_id: rec.id,
+                        source: "sonarr".to_string(),
+                        media_type: "tv".to_string(),
+                        tmdb_id: rec.series.as_ref().and_then(|s| s.tmdb_id),
+                        title,
+                        subtitle,
+                        progress,
+                        size_bytes: rec.size.unwrap_or(0.0).max(0.0) as u64,
+                        size_left_bytes: rec.sizeleft.unwrap_or(0.0).max(0.0) as u64,
+                        status: rec.status.unwrap_or_else(|| "downloading".to_string()),
+                        time_left: rec.timeleft.filter(|t| !t.trim().is_empty()),
+                    });
+                }
+            }
+        }
+
+        if let Ok(resp) = client
+            .get(format!("{base}/api/v3/series"))
+            .header("X-Api-Key", &config.sonarr_api_key)
+            .send()
+            .await
+        {
+            if let Ok(series_list) = resp.json::<Vec<SonarrSeries>>().await {
+                for s in series_list {
+                    let count = s
+                        .statistics
+                        .as_ref()
+                        .and_then(|st| st.episode_file_count)
+                        .unwrap_or(0);
+                    if count <= 0 {
+                        continue;
+                    }
+
+                    let poster = extract_image(s.images.as_deref(), "poster");
+                    if let Ok(ep_resp) = client
+                        .get(format!(
+                            "{base}/api/v3/episode?seriesId={}&includeEpisodeFile=true",
+                            s.id
+                        ))
+                        .header("X-Api-Key", &config.sonarr_api_key)
+                        .send()
+                        .await
+                    {
+                        if let Ok(episodes) = ep_resp.json::<Vec<SonarrEpisode>>().await {
+                            for ep in episodes {
+                                if !ep.has_file.unwrap_or(false) {
+                                    continue;
+                                }
+                                let file_path = resolve_container_path(
+                                    &config.media_dir,
+                                    ep.episode_file.as_ref().and_then(|f| f.path.as_deref()),
+                                    s.path.as_deref(),
+                                    ep.episode_file
+                                        .as_ref()
+                                        .and_then(|f| f.relative_path.as_deref()),
+                                );
+                                if let Some(ref p) = file_path {
+                                    tracked_paths.insert(canonical_path_key(p));
+                                }
+                                let size_bytes = ep
+                                    .episode_file
+                                    .as_ref()
+                                    .and_then(|f| f.size)
+                                    .or_else(|| {
+                                        file_path
+                                            .as_ref()
+                                            .and_then(|p| fs::metadata(p).ok().map(|md| md.len()))
+                                    });
+                                let subtitle = match &ep.title {
+                                    Some(ep_title) if !ep_title.is_empty() => format!(
+                                        "S{:02}E{:02} — {}",
+                                        ep.season_number, ep.episode_number, ep_title
+                                    ),
+                                    _ => format!(
+                                        "S{:02}E{:02}",
+                                        ep.season_number, ep.episode_number
+                                    ),
+                                };
+
+                                downloaded.push(DownloadedMediaItem {
+                                    key: format!("sonarr-ep-{}", ep.id),
+                                    source: "sonarr".to_string(),
+                                    media_type: "tv".to_string(),
+                                    tmdb_id: s.tmdb_id,
+                                    title: s.title.clone(),
+                                    subtitle: Some(subtitle),
+                                    season_number: Some(ep.season_number),
+                                    episode_number: Some(ep.episode_number),
+                                    poster_path: poster.clone(),
+                                    file_path,
+                                    size_bytes,
+                                    arr_item_id: Some(ep.id),
+                                    arr_file_id: ep.episode_file.and_then(|f| f.id),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Also include any local video files inside media_dir not tracked by Radarr/Sonarr
+    let base_media = Path::new(&config.media_dir);
+    let mut local_files = Vec::new();
+    collect_video_files(base_media, 4, &mut local_files);
+    for file in local_files {
+        let path_str = file.to_string_lossy().to_string();
+        if tracked_paths.contains(&canonical_path_key(&path_str)) {
+            continue;
+        }
+        let rel = file
+            .strip_prefix(base_media)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .to_string();
+        let media_type = if rel.to_ascii_lowercase().starts_with("tv/") {
+            "tv"
+        } else {
+            "movie"
+        };
+        let title = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Local Video")
+            .to_string();
+        let size_bytes = fs::metadata(&file).ok().map(|m| m.len());
+
+        downloaded.push(DownloadedMediaItem {
+            key: format!("local-{path_str}"),
+            source: "local".to_string(),
+            media_type: media_type.to_string(),
+            tmdb_id: None,
+            title,
+            subtitle: Some(rel),
+            season_number: None,
+            episode_number: None,
+            poster_path: None,
+            file_path: Some(path_str),
+            size_bytes,
+            arr_item_id: None,
+            arr_file_id: None,
+        });
+    }
+
+    downloaded.sort_by(|a, b| {
+        a.title
+            .to_ascii_lowercase()
+            .cmp(&b.title.to_ascii_lowercase())
+            .then_with(|| a.season_number.cmp(&b.season_number))
+            .then_with(|| a.episode_number.cmp(&b.episode_number))
+    });
+
+    Ok(DownloadsOverview { active, downloaded })
+}
+
+#[tauri::command]
+pub async fn delete_downloaded_media(
+    db: tauri::State<'_, Database>,
+    request: DeleteMediaRequest,
+) -> Result<String, String> {
+    let config = get_config(&db)?;
+    let client = build_client()?;
+
+    match request.source.as_str() {
+        "radarr" => {
+            if has_arr_credentials(&config.radarr_url, &config.radarr_api_key) {
+                if let Some(movie_id) = request.arr_item_id {
+                    let base = config.radarr_url.trim_end_matches('/');
+                    client
+                        .delete(format!(
+                            "{base}/api/v3/movie/{movie_id}?deleteFiles=true&addImportExclusion=false"
+                        ))
+                        .header("X-Api-Key", &config.radarr_api_key)
+                        .send()
+                        .await
+                        .map_err(|e| format!("Failed to delete movie from Radarr: {e}"))?
+                        .error_for_status()
+                        .map_err(|e| format!("Radarr delete error: {e}"))?;
+                }
+            }
+            if let Some(ref path) = request.file_path {
+                let _ = safe_delete_file_in_media_dir(&config.media_dir, path);
+            }
+            Ok("Movie deleted.".to_string())
+        }
+        "sonarr" => {
+            if has_arr_credentials(&config.sonarr_url, &config.sonarr_api_key) {
+                let base = config.sonarr_url.trim_end_matches('/');
+                if let Some(ep_id) = request.arr_item_id {
+                    let _ = client
+                        .put(format!("{base}/api/v3/episode/monitor"))
+                        .header("X-Api-Key", &config.sonarr_api_key)
+                        .json(&json!({
+                            "episodeIds": [ep_id],
+                            "monitored": false
+                        }))
+                        .send()
+                        .await;
+                }
+                if let Some(file_id) = request.arr_file_id {
+                    client
+                        .delete(format!("{base}/api/v3/episodefile/{file_id}"))
+                        .header("X-Api-Key", &config.sonarr_api_key)
+                        .send()
+                        .await
+                        .map_err(|e| format!("Failed to delete episode from Sonarr: {e}"))?
+                        .error_for_status()
+                        .map_err(|e| format!("Sonarr delete error: {e}"))?;
+                }
+            }
+            if let Some(ref path) = request.file_path {
+                let _ = safe_delete_file_in_media_dir(&config.media_dir, path);
+            }
+            Ok("Episode deleted.".to_string())
+        }
+        _ => {
+            let path = request
+                .file_path
+                .ok_or_else(|| "No file path provided for deletion.".to_string())?;
+            safe_delete_file_in_media_dir(&config.media_dir, &path)?;
+            Ok("Local file deleted.".to_string())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_active_download(
+    db: tauri::State<'_, Database>,
+    source: String,
+    queue_id: i64,
+) -> Result<String, String> {
+    let config = get_config(&db)?;
+    let client = build_client()?;
+
+    let (base, api_key) = match source.as_str() {
+        "radarr" => (config.radarr_url.trim_end_matches('/'), &config.radarr_api_key),
+        "sonarr" => (config.sonarr_url.trim_end_matches('/'), &config.sonarr_api_key),
+        _ => return Err(format!("Unknown download source: {source}")),
+    };
+
+    if !has_arr_credentials(base, api_key) {
+        return Err(format!("{source} is not configured."));
+    }
+
+    client
+        .delete(format!(
+            "{base}/api/v3/queue/{queue_id}?removeFromClient=true&blocklist=false"
+        ))
+        .header("X-Api-Key", api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to cancel download in {source}: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("{source} cancel error: {e}"))?;
+
+    Ok("Download canceled and removed from queue.".to_string())
 }
