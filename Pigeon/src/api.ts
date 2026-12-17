@@ -39,15 +39,29 @@ async function fetchJson<T>(
   url: string,
   options?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(url, options);
+  const controller = new AbortController();
+  const externalSignal = options?.signal;
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener("abort", onAbort, { once: true });
 
-  if (!response.ok) {
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}`,
-    );
+  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Request failed: ${response.status} ${response.statusText}`,
+      );
+    }
+
+    return (await response.json()) as T;
+  } finally {
+    window.clearTimeout(timeoutId);
+    externalSignal?.removeEventListener("abort", onAbort);
   }
-
-  return response.json() as Promise<T>;
 }
 
 
@@ -57,9 +71,11 @@ async function fetchJson<T>(
 
 export async function fetchSearchedMedia(
   query: string,
+  signal?: AbortSignal,
 ): Promise<SearchResult[]> {
   const response = await fetchJson<SearchResponse>(
     completeUrl(SEARCH_ENDPOINT, { query }),
+    { signal },
   );
 
   return response.results
@@ -79,15 +95,21 @@ export async function fetchSearchedMedia(
 export async function fetchTitleInfo(
   mediaType: "movie" | "tv",
   id: number,
+  signal?: AbortSignal,
 ): Promise<MediaDetails> {
   const response = await fetchJson<ApiMediaDetails>(
     completeUrl(`${mediaType}/${id}`),
+    { signal },
   );
 
   return toMediaDetails(response);
 }
 
-export function mediaImagePath(path: string | undefined | null, nullValue="noImage.jpg"): string {
+export function mediaImagePath(
+  path: string | undefined | null,
+  size: "w300" | "w342" | "w500" = "w500",
+  nullValue = "/noImage.jpg",
+): string {
   if (!path) {
     return nullValue;
   }
@@ -96,7 +118,7 @@ export function mediaImagePath(path: string | undefined | null, nullValue="noIma
     return path;
   }
 
-  return `https://image.tmdb.org/t/p/w500${path}`;
+  return `https://image.tmdb.org/t/p/${size}${path}`;
 }
 
 // ============================================================
@@ -106,9 +128,11 @@ export function mediaImagePath(path: string | undefined | null, nullValue="noIma
 export async function fetchSeasonInfo(
   id: number,
   seasonNumber: number,
+  signal?: AbortSignal,
 ): Promise<SeasonDetails> {
   const response = await fetchJson<SeasonDetailsResponse>(
     completeUrl(`tv/${id}/season/${seasonNumber}`),
+    { signal },
   );
 
   return toSeasonDetails(response);

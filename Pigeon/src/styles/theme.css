@@ -81,10 +81,10 @@ html {
   --radius-lg: 22px;
   --radius-pill: 999px;
 
-  /* Shadows */
-  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --shadow-glow-accent: 0 0 0 1px rgba(255, 157, 61, 0.25), 0 0 28px var(--accent-glow);
-  --shadow-glow-play: 0 0 0 1px rgba(255, 62, 120, 0.3), 0 0 28px var(--play-glow);
+  /* Shadows — kept crisp (zero large outer blur) to prevent WebKitGTK dirty-rect box artifacts on Linux/ARM */
+  --shadow-card: none;
+  --shadow-glow-accent: 0 0 0 2px rgba(255, 157, 61, 0.55);
+  --shadow-glow-play: 0 0 0 2px rgba(255, 62, 120, 0.6);
 
   /* Type */
   --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
@@ -107,13 +107,9 @@ html,
 body,
 #root {
   height: 100%;
-}
-
-html.hud-transparent,
-body.hud-transparent,
-body.hud-transparent #root {
-  background: transparent !important;
-  background-image: none !important;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg);
 }
 
 html {
@@ -123,10 +119,6 @@ html {
 body {
   margin: 0;
   background: var(--bg);
-  background-image:
-    radial-gradient(ellipse 900px 500px at 12% -10%, rgba(255, 157, 61, 0.08), transparent 60%),
-    radial-gradient(ellipse 700px 500px at 100% 0%, rgba(255, 62, 120, 0.06), transparent 55%);
-  background-attachment: fixed;
   color: var(--text);
   font-family: var(--font-body);
   -webkit-font-smoothing: antialiased;
@@ -279,17 +271,12 @@ input, select, button {
 .icon-button:hover {
   background: var(--surface-hover);
   border-color: var(--border-strong);
-  transform: translateY(-1px);
 }
 
 .icon-button:focus-visible {
   border-color: var(--accent);
-  box-shadow: var(--shadow-glow-accent);
-  transform: translateY(-1px) scale(1.05);
-}
-
-.icon-button:active {
-  transform: translateY(0);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Styled <select>, used anywhere a dropdown appears (season

@@ -12,7 +12,7 @@ interface MediaCardProps {
 export function MediaCard({ media, progress }: MediaCardProps) {
   const navigate = useNavigate();
 
-  const imageUrl = mediaImagePath(media.poster_path);
+  const imageUrl = mediaImagePath(media.poster_path, "w342");
   const typeLabel = media.media_type === "tv" ? "TV" : "Movie";
 
   const percentageWatched =
@@ -28,16 +28,27 @@ export function MediaCard({ media, progress }: MediaCardProps) {
         tabIndex={0}
         onClick={() => {
           const type = media.media_type === "tv" ? "TV" : "Movie";
-          navigate(`/title/${type}/${media.id}`)
+          navigate(`/title/${type}/${media.id}`);
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
             const type = media.media_type === "tv" ? "TV" : "Movie";
             navigate(`/title/${type}/${media.id}`);
           }
         }}
       >
-        <img src={imageUrl} alt={media.title} />
+        <img
+          src={imageUrl}
+          alt={media.title}
+          loading="lazy"
+          decoding="async"
+          onError={(e) => {
+            if (!e.currentTarget.src.endsWith("/noImage.jpg")) {
+              e.currentTarget.src = "/noImage.jpg";
+            }
+          }}
+        />
         <span className="media-card__type">{typeLabel}</span>
         {progress && (
           <div className="media-card__progress" role="progressbar" aria-valuenow={Math.round(percentageWatched)} aria-valuemin={0} aria-valuemax={100} aria-label={`Watch progress: ${Math.round(percentageWatched)}%`}>

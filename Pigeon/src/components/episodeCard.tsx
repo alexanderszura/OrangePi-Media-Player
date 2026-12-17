@@ -16,7 +16,7 @@ interface EpisodeCardProps {
 }
 
 export function EpisodeCard({ episode, details, progress, availability, onStatusRefresh }: EpisodeCardProps) {
-  const imageUrl = mediaImagePath(episode.still_path);
+  const imageUrl = mediaImagePath(episode.still_path, "w300");
 
   const navigate = useNavigate();
   const percentageWatched =
@@ -38,14 +38,24 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
         title={episode.overview}
         onClick={() =>
             navigate(
-                `/title/TV/${episode.show_id}/${episode.season_number}/${episode.episode_number}`
+                `/title/TV/${details.id}/${episode.season_number}/${episode.episode_number}`
             )
         }
     >
         <span className="episode-number">{episode.episode_number}</span>
 
         <div className="episode-thumb">
-            <img src={imageUrl} alt={episode.name} loading="lazy" decoding="async" />
+            <img
+                src={imageUrl}
+                alt={episode.name}
+                loading="lazy"
+                decoding="async"
+                onError={(e) => {
+                    if (!e.currentTarget.src.endsWith("/noImage.jpg")) {
+                        e.currentTarget.src = "/noImage.jpg";
+                    }
+                }}
+            />
             {progress && (
                 <div className="episode-progress" role="progressbar" aria-valuenow={Math.round(percentageWatched)} aria-valuemin={0} aria-valuemax={100} aria-label={`Watch progress: ${Math.round(percentageWatched)}%`}>
                     <div className="episode-progress-fill" style={{ width: `${percentageWatched}%` }} />

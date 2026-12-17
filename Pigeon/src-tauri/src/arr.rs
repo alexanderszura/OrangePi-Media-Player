@@ -601,6 +601,13 @@ fn build_client() -> Result<Client, String> {
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
 }
 
+fn build_status_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| format!("Failed to initialize status HTTP client: {e}"))
+}
+
 fn build_stream_client() -> Result<Client, String> {
     Client::builder()
         .timeout(Duration::from_secs(45))
@@ -1067,7 +1074,7 @@ fn extract_xml_api_key(path: &Path) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn discover_local_arr_keys(db: tauri::State<'_, Database>) -> Result<DiscoveredKeys, String> {
+pub async fn discover_local_arr_keys(db: tauri::State<'_, Database>) -> Result<DiscoveredKeys, String> {
     let config = get_config(&db)?;
     let media_path = PathBuf::from(&config.media_dir);
 
@@ -1148,7 +1155,7 @@ pub async fn get_movie_media_status(
     let config = get_config(&db)?;
 
     if has_arr_credentials(&config.radarr_url, &config.radarr_api_key) {
-        let client = build_client()?;
+        let client = build_status_client()?;
         let base = config.radarr_url.trim_end_matches('/');
 
         let movie_resp = client
@@ -1357,8 +1364,13 @@ pub async fn get_tv_season_status(
     let config = get_config(&db)?;
     let mut results: HashMap<i64, EpisodeAvailability> = HashMap::new();
 
+    let base_media = Path::new(&config.media_dir);
+    let tv_dir = base_media.join("tv");
+    let mut local_files = Vec::new();
+    collect_video_files(&tv_dir, 4, &mut local_files);
+
     if has_arr_credentials(&config.sonarr_url, &config.sonarr_api_key) {
-        let client = build_client()?;
+        let client = build_status_client()?;
         let base = config.sonarr_url.trim_end_matches('/');
 
         if let Some(series) =
@@ -1412,8 +1424,9 @@ pub async fn get_tv_season_status(
                                     .and_then(|f| f.relative_path.as_deref()),
                             )
                             .or_else(|| {
-                                find_local_episode_file(
-                                    &config.media_dir,
+                                match_local_episode_in_files(
+                                    base_media,
+                                    &local_files,
                                     tmdb_id,
                                     ep.season_number,
                                     ep.episode_number,
@@ -1490,11 +1503,7 @@ pub async fn get_tv_season_status(
         }
     }
 
-    // Supplement with local folder scan (walk tv/ once instead of per-episode)
-    let base = Path::new(&config.media_dir);
-    let tv_dir = base.join("tv");
-    let mut local_files = Vec::new();
-    collect_video_files(&tv_dir, 4, &mut local_files);
+    // Supplement with local folder scan (using the pre-scanned local_files list)
     if !local_files.is_empty() {
         for ep_num in 1..=100 {
             if results
@@ -1505,7 +1514,7 @@ pub async fn get_tv_season_status(
                 continue;
             }
             if let Some(path) = match_local_episode_in_files(
-                base,
+                base_media,
                 &local_files,
                 tmdb_id,
                 season_number,

@@ -6,9 +6,7 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(0, 0, 0, 0.8);
 }
 
 .update-card__dialog {
@@ -16,9 +14,8 @@
   width: min(440px, 100%);
   padding: 28px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: var(--shadow-card), var(--shadow-glow-accent);
 }
 
 .update-card__close {

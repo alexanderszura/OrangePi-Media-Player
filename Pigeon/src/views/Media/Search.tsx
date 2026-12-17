@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import "../../styles/search.css";
 import { FaArrowLeftLong, FaArrowRightLong, FaDownload, FaGear } from "react-icons/fa6";
@@ -19,6 +19,8 @@ export default function Search() {
     const [page, setPage] = useState(0);
     const [version, setVersion] = useState("");
     const [watchProgressMap, setWatchProgressMap] = useState<Map<string, WatchProgress>>(new Map());
+    const searchSeqRef = useRef(0);
+    const searchAbortRef = useRef<AbortController | null>(null);
     const { getMultiWatched, getLatestWatched } = useDataProvider();
 
     useEffect(() => {
@@ -34,18 +36,28 @@ export default function Search() {
     const getProgressKey = (item: Pick<SearchResult, "id" | "media_type">) => `${item.media_type}-${item.id}`;
 
     useEffect(() => {
-        updateSearch("");
+        void updateSearch("");
+        return () => {
+            searchAbortRef.current?.abort();
+        };
     }, []);
 
     async function updateSearch(value: string) {
+        const seq = ++searchSeqRef.current;
+        searchAbortRef.current?.abort();
+        const controller = new AbortController();
+        searchAbortRef.current = controller;
+
         setSearch(value);
         setPage(0);
 
         if (value === "") {
             const [recentProgress, downloadedLibrary] = await Promise.all([
-                getLatestWatched(MAX_TITLES_PER_PAGE * 4),
+                getLatestWatched(MAX_TITLES_PER_PAGE * 4).catch(() => []),
                 getDownloadedLibrary().catch(() => []),
             ]);
+            if (searchSeqRef.current !== seq) return;
+
             const seenKeys = new Set<string>();
             const combined: SearchResult[] = [];
             const progressEntries: [string, WatchProgress][] = [];
@@ -99,27 +111,35 @@ export default function Search() {
             return;
         }
 
-        const searchedMedia = await API.fetchSearchedMedia(value);
+        try {
+            const searchedMedia = await API.fetchSearchedMedia(value, controller.signal);
+            if (searchSeqRef.current !== seq) return;
 
-        const progress = await getMultiWatched(
-            searchedMedia
-                .filter(item => item.media_type == "movie")
-                .map<MediaIdentifier>(item => ({
-                    id: item.id,
-                    season: null,
-                    episode: null
-                }))
-        );
+            const progress = await getMultiWatched(
+                searchedMedia
+                    .filter(item => item.media_type === "movie")
+                    .map<MediaIdentifier>(item => ({
+                        id: item.id,
+                        season: null,
+                        episode: null
+                    }))
+            ).catch(() => []);
+            if (searchSeqRef.current !== seq) return;
 
-        setWatchProgressMap(new Map(progress.map(item => [`${item.media_type}-${item.media_id}`, item])));
-        setMedia(searchedMedia);
+            setWatchProgressMap(new Map(progress.map(item => [`${item.media_type}-${item.media_id}`, item])));
+            setMedia(searchedMedia);
+        } catch {
+            // Aborted or transient network failure; keep last valid results
+        }
     }
 
     function rightPage() {
+        if (maxPages <= 1) return;
         setPage((page + 1) % maxPages);
     }
 
     function leftPage() {
+        if (maxPages <= 1) return;
         setPage((page - 1 + maxPages) % maxPages);
     }
 

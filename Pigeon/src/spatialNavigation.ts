@@ -24,15 +24,18 @@ const FOCUSABLE_SELECTOR =
 
 function isVisible(el: HTMLElement): boolean {
   return (
-    el.offsetParent !== null &&
     el.getAttribute("aria-hidden") !== "true" &&
-    getComputedStyle(el).visibility !== "hidden"
+    el.getClientRects().length > 0
   );
 }
 
 function getFocusableElements(): HTMLElement[] {
+  const modalRoot = document.querySelector<HTMLElement>(
+    ".play-choice__dialog, .update-card__dialog, .tv-dropdown.open .tv-dropdown-menu"
+  );
+  const scope: ParentNode = modalRoot ?? document;
   return Array.from(
-    document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+    scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
   ).filter(isVisible);
 }
 
@@ -95,17 +98,18 @@ function moveFocus(direction: Direction) {
   }
 
   best?.focus();
+  best?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 /** Focuses the most sensible element when a new screen mounts. */
 function focusDefaultTarget() {
-  const main = document.querySelector<HTMLElement>(".app-main");
-  if (!main) return;
+  const root = document.getElementById("root");
+  if (!root) return;
 
-  const preferred = main.querySelector<HTMLElement>("[data-autofocus]");
-  const fallback = main.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+  const preferred = root.querySelector<HTMLElement>("[data-autofocus]");
+  const fallback = root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
 
-(preferred ?? fallback)?.focus();
+  (preferred ?? fallback)?.focus();
 }
 
 export function useSpatialNavigation() {
@@ -118,7 +122,10 @@ export function useSpatialNavigation() {
     const timer = window.setTimeout(() => {
       const active = document.activeElement;
       const hasUsableFocus =
-        active && active !== document.body && document.body.contains(active) && active.closest(".app-main");
+        active &&
+        active !== document.body &&
+        document.body.contains(active) &&
+        active.closest("#root");
 
       if (!hasUsableFocus) {
         focusDefaultTarget();
@@ -130,6 +137,7 @@ export function useSpatialNavigation() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return;
       if (location.pathname.toLowerCase().startsWith("/play/")) return;
 
       const active = document.activeElement as HTMLElement | null;
@@ -137,11 +145,13 @@ export function useSpatialNavigation() {
       // Never fight the native <video> element's own keyboard controls.
       if (active?.tagName === "VIDEO") return;
 
+      // Let text inputs use Left/Right arrows natively for cursor movement
+      const isTextInput =
+        active?.tagName === "INPUT" || active?.tagName === "TEXTAREA";
+
       switch (e.key) {
         case "ArrowUp":
         case "ArrowDown":
-          // A focused <select> uses Up/Down to change its value natively —
-          // don't hijack that. Left/Right still move focus off of it.
           if (active?.tagName === "SELECT") return;
           e.preventDefault();
           moveFocus(e.key === "ArrowUp" ? "up" : "down");
@@ -149,13 +159,23 @@ export function useSpatialNavigation() {
 
         case "ArrowLeft":
         case "ArrowRight":
+          if (isTextInput) return;
           e.preventDefault();
           moveFocus(e.key === "ArrowLeft" ? "left" : "right");
           break;
 
         case "Escape":
-          e.preventDefault();
-          navigate(-1);
+          if (
+            document.querySelector(
+              ".play-choice, .tv-dropdown.open, .update-card"
+            )
+          ) {
+            return;
+          }
+          if (location.pathname !== "/") {
+            e.preventDefault();
+            navigate(-1);
+          }
           break;
 
         default:

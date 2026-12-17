@@ -63,13 +63,14 @@
     top: calc(100% + 8px);
     left: 0;
     width: 100%;
+    max-height: 320px;
+    overflow-y: auto;
+    overflow-x: hidden;
     
     background: var(--surface-2);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
-    box-shadow: var(--shadow-card);
     
-    overflow: visible;
     z-index: 1000;
     padding: 6px;
     display: flex;
@@ -103,9 +104,7 @@
 .tv-dropdown-menu button.tv-dropdown-item:hover {
     background: var(--surface-hover);
     border-color: var(--accent);
-    box-shadow: var(--shadow-glow-accent);
     outline: none;
-    transform: scale(1.02);
     z-index: 10;
 }
 

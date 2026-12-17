@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MediaDetails } from "../responses";
 import { FaCirclePlay, FaDownload, FaSpinner } from "react-icons/fa6";
@@ -33,6 +33,7 @@ export function PlayButton({
 }: PlayButtonProps) {
   const navigate = useNavigate();
   const [isChoiceOpen, setIsChoiceOpen] = useState(false);
+  const continueBtnRef = useRef<HTMLButtonElement>(null);
   const [internalWatchProgress, setInternalWatchProgress] =
     useState<WatchProgress | null>(null);
   const [internalAvailability, setInternalAvailability] =
@@ -199,6 +200,25 @@ export function PlayButton({
     }
   };
 
+  useEffect(() => {
+    if (!isChoiceOpen) return;
+    const timer = window.setTimeout(() => {
+      continueBtnRef.current?.focus();
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsChoiceOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [isChoiceOpen]);
+
   const playChoicePopup = isChoiceOpen
     ? createPortal(
         <div
@@ -225,6 +245,7 @@ export function PlayButton({
                 Restart
               </button>
               <button
+                ref={continueBtnRef}
                 className="play-choice__button play-choice__button--primary"
                 type="button"
                 onClick={() => {

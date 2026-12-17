@@ -42,8 +42,23 @@ export default function TVDropdown<T>({
     // FULL TRAP: Intercept all vertical arrow keys to manage navigation internally
     // and prevent spatial nav from calculating geometric jumps to nearby components.
     const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-        if (!open || !menuRef.current) return;
+        if (!open) return;
 
+        if (e.key === "Escape" || e.key === "Tab") {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+            buttonRef.current?.focus();
+            return;
+        }
+
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
+
+        if (!menuRef.current) return;
         const items = Array.from(menuRef.current.querySelectorAll<HTMLButtonElement>("button[role='option']"));
         if (items.length === 0) return;
 
@@ -52,20 +67,15 @@ export default function TVDropdown<T>({
         if (e.key === "ArrowDown") {
             e.preventDefault();
             e.stopPropagation();
-            // Wrap to top if at the bottom, otherwise go to next
-            const nextIndex = currentIndex === items.length - 1 ? 0 : currentIndex + 1;
+            const nextIndex = currentIndex < 0 || currentIndex === items.length - 1 ? 0 : currentIndex + 1;
             items[nextIndex]?.focus();
+            items[nextIndex]?.scrollIntoView({ block: "nearest" });
         } else if (e.key === "ArrowUp") {
             e.preventDefault();
             e.stopPropagation();
-            // Wrap to bottom if at the top, otherwise go to previous
             const prevIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
             items[prevIndex]?.focus();
-        } else if (e.key === "Escape" || e.key === "Tab") {
-            e.preventDefault();
-            e.stopPropagation();
-            setOpen(false);
-            buttonRef.current?.focus();
+            items[prevIndex]?.scrollIntoView({ block: "nearest" });
         }
     };
 

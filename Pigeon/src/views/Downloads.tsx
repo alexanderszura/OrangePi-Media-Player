@@ -291,8 +291,15 @@ export default function Downloads() {
                       <div className="download-row" key={item.key}>
                         <div className="download-row__poster">
                           <img
-                            src={mediaImagePath(item.poster_path)}
+                            src={mediaImagePath(item.poster_path, "w300")}
                             alt={item.title}
+                            loading="lazy"
+                            decoding="async"
+                            onError={(e) => {
+                              if (!e.currentTarget.src.endsWith("/noImage.jpg")) {
+                                e.currentTarget.src = "/noImage.jpg";
+                              }
+                            }}
                           />
                         </div>
 

@@ -113,22 +113,19 @@
   height: 46px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
-  background: rgba(23, 23, 28, 0.7);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: var(--surface);
   color: var(--text);
   font-size: 1.05rem;
 }
 
 .player__back-button:hover {
   background: var(--surface-hover);
-  transform: translateY(-1px);
 }
 
 .player__back-button:focus-visible {
   border-color: var(--accent);
-  box-shadow: var(--shadow-glow-accent);
-  transform: translateY(-1px) scale(1.06);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* ---------------------------------------------------------
@@ -150,9 +147,7 @@
   align-items: center;
   justify-content: center;
   padding: 32px;
-  background:
-    radial-gradient(ellipse 680px 420px at 50% 45%, rgba(255, 157, 61, 0.1), transparent 70%),
-    #08080b;
+  background: var(--bg);
 }
 
 .player__card {
@@ -164,7 +159,6 @@
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
 
 .player__title {

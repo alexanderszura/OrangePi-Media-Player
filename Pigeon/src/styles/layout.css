@@ -11,9 +11,7 @@
   justify-content: space-between;
   gap: 24px;
   padding: 14px 28px;
-  background: rgba(10, 10, 13, 0.7);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--bg-soft);
   border-bottom: 1px solid var(--border);
 }
 

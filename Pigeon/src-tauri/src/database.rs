@@ -10,6 +10,10 @@ pub fn init_db(path: &std::path::Path) -> Result<Connection> {
 
     conn.execute_batch(
         "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+
         CREATE TABLE IF NOT EXISTS watch_progress (
             media_id INTEGER NOT NULL,
             media_type TEXT NOT NULL,
@@ -344,7 +348,7 @@ fn ensure_column(conn: &Connection, column_name: &str, column_definition: &str) 
 }
 
 #[tauri::command]
-pub fn set_watched_movie(
+pub async fn set_watched_movie(
     db: tauri::State<'_, Database>,
     media_id: i64,
     time_watched: i64,
@@ -410,7 +414,7 @@ pub fn set_watched_movie(
 }
 
 #[tauri::command]
-pub fn set_watched_tv(
+pub async fn set_watched_tv(
     db: tauri::State<'_, Database>,
     media_id: i64,
     season: i64,

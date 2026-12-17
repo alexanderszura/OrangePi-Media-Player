@@ -28,21 +28,24 @@
 
 .play-button-icon:hover,
 .play-button-icon:focus-visible {
-  background: rgba(255, 157, 61, 0.22);
-  box-shadow: var(--shadow-glow-accent);
-  transform: scale(1.06);
+  background: rgba(255, 157, 61, 0.24);
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .play-button-icon--ready {
-  border-color: rgba(255, 62, 120, 0.5);
-  background: rgba(255, 62, 120, 0.16);
+  border-color: rgba(255, 62, 120, 0.55);
+  background: rgba(255, 62, 120, 0.18);
   color: var(--play-soft);
 }
 
 .play-button-icon--ready:hover,
 .play-button-icon--ready:focus-visible {
-  background: rgba(255, 62, 120, 0.28);
-  box-shadow: var(--shadow-glow-play);
+  background: rgba(255, 62, 120, 0.3);
+  border-color: var(--play);
+  outline: 2px solid var(--play);
+  outline-offset: 2px;
 }
 
 .play-button-icon:disabled {
@@ -111,20 +114,22 @@
 .play-button-labeled:hover,
 .play-button-labeled:focus-visible {
   border-color: var(--accent);
-  box-shadow: var(--shadow-glow-accent);
-  transform: translateY(-1px);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .play-button-labeled--ready {
   border-color: rgba(255, 62, 120, 0.55);
-  background: linear-gradient(135deg, rgba(255, 62, 120, 0.26), rgba(255, 62, 120, 0.1));
+  background: rgba(255, 62, 120, 0.2);
   color: var(--play-soft);
 }
 
 .play-button-labeled--ready:hover,
 .play-button-labeled--ready:focus-visible {
   border-color: var(--play);
-  box-shadow: var(--shadow-glow-play);
+  background: rgba(255, 62, 120, 0.3);
+  outline: 2px solid var(--play);
+  outline-offset: 2px;
 }
 
 .play-button-labeled:disabled {
@@ -152,11 +157,7 @@
   width: 100vw;
   height: 100vh;
   padding: 24px;
-  background:
-    radial-gradient(ellipse 420px 260px at 50% 48%, rgba(255, 157, 61, 0.12), transparent 70%),
-    rgba(0, 0, 0, 0.64);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(0, 0, 0, 0.8);
 }
 
 .play-choice__dialog {
@@ -164,9 +165,8 @@
   width: min(360px, 100%);
   padding: 18px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: var(--shadow-card), var(--shadow-glow-accent);
 }
 
 .play-choice__actions {
