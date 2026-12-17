@@ -303,19 +303,38 @@ fn qb_cache() -> &'static Mutex<QbAuthCache> {
     QB_AUTH_CACHE.get_or_init(|| Mutex::new(QbAuthCache::default()))
 }
 
-async fn qbittorrent_login_cookie(
+enum QbAuthHeader {
+    None,
+    Bearer(String),
+    Cookie(String),
+}
+
+fn apply_qb_auth(req: reqwest::RequestBuilder, auth: &QbAuthHeader) -> reqwest::RequestBuilder {
+    match auth {
+        QbAuthHeader::None => req,
+        QbAuthHeader::Bearer(token) => req.header("Authorization", format!("Bearer {token}")),
+        QbAuthHeader::Cookie(sid) => req.header("Cookie", sid),
+    }
+}
+
+async fn qbittorrent_auth_header(
     client: &Client,
     config: &AppConfig,
     force_refresh: bool,
-) -> Result<Option<String>, String> {
+) -> Result<QbAuthHeader, String> {
     let base = config.qbittorrent_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("qBittorrent URL is not set".to_string());
     }
 
-    // Never attempt login with an empty password (prevents qBittorrent failed-auth IP bans)
-    if config.qbittorrent_password.is_empty() {
-        return Ok(None);
+    let secret = config.qbittorrent_password.trim();
+    if secret.is_empty() {
+        return Ok(QbAuthHeader::None);
+    }
+
+    // qBittorrent 5.3+ API keys start with `qbt_` and authenticate via Bearer token
+    if secret.starts_with("qbt_") {
+        return Ok(QbAuthHeader::Bearer(secret.to_string()));
     }
 
     let creds_key = (
@@ -328,12 +347,12 @@ async fn qbittorrent_login_cookie(
         if let Ok(cache) = qb_cache().lock() {
             if cache.creds_key.as_ref() == Some(&creds_key) {
                 if let Some(ref sid) = cache.cookie {
-                    return Ok(Some(sid.clone()));
+                    return Ok(QbAuthHeader::Cookie(sid.clone()));
                 }
                 if let Some(until) = cache.failed_until {
                     if Instant::now() < until {
                         return Err(
-                            "qBittorrent login failed recently (retrying shortly; check password in Settings)"
+                            "qBittorrent login failed recently (retrying shortly; check credentials in Settings)"
                                 .to_string(),
                         );
                     }
@@ -389,7 +408,10 @@ async fn qbittorrent_login_cookie(
         cache.failed_until = None;
     }
 
-    Ok(sid)
+    Ok(match sid {
+        Some(c) => QbAuthHeader::Cookie(c),
+        None => QbAuthHeader::None,
+    })
 }
 
 async fn fetch_qbittorrent_map(client: &Client, config: &AppConfig) -> HashMap<String, QbTorrent> {
@@ -398,28 +420,28 @@ async fn fetch_qbittorrent_map(client: &Client, config: &AppConfig) -> HashMap<S
         return HashMap::new();
     }
 
-    let cookie = match qbittorrent_login_cookie(client, config, false).await {
-        Ok(c) => c,
+    let auth = match qbittorrent_auth_header(client, config, false).await {
+        Ok(a) => a,
         Err(_) => return HashMap::new(),
     };
 
-    let mut req = client.get(format!("{base}/api/v2/torrents/info"));
-    if let Some(ref sid) = cookie {
-        req = req.header("Cookie", sid);
-    }
-
-    let Ok(mut resp) = req.send().await else {
+    let Ok(mut resp) = apply_qb_auth(client.get(format!("{base}/api/v2/torrents/info")), &auth)
+        .send()
+        .await
+    else {
         return HashMap::new();
     };
 
-    // If cached cookie expired (403) and we have a password, re-login once
-    if resp.status().as_u16() == 403 && !config.qbittorrent_password.is_empty() {
-        if let Ok(Some(fresh_sid)) = qbittorrent_login_cookie(client, config, true).await {
-            if let Ok(retry_resp) = client
-                .get(format!("{base}/api/v2/torrents/info"))
-                .header("Cookie", &fresh_sid)
-                .send()
-                .await
+    // If cached cookie expired (403) and using password auth, re-login once
+    if resp.status().as_u16() == 403
+        && matches!(auth, QbAuthHeader::Cookie(_))
+        && !config.qbittorrent_password.is_empty()
+    {
+        if let Ok(fresh_auth) = qbittorrent_auth_header(client, config, true).await {
+            if let Ok(retry_resp) =
+                apply_qb_auth(client.get(format!("{base}/api/v2/torrents/info")), &fresh_auth)
+                    .send()
+                    .await
             {
                 resp = retry_resp;
             }
@@ -451,8 +473,8 @@ async fn check_qbittorrent_service(client: &Client, config: &AppConfig) -> Servi
         };
     }
 
-    let cookie = match qbittorrent_login_cookie(client, config, true).await {
-        Ok(c) => c,
+    let auth = match qbittorrent_auth_header(client, config, true).await {
+        Ok(a) => a,
         Err(msg) => {
             return ServiceHealth {
                 configured: !config.qbittorrent_password.is_empty(),
@@ -463,12 +485,10 @@ async fn check_qbittorrent_service(client: &Client, config: &AppConfig) -> Servi
         }
     };
 
-    let mut req = client.get(format!("{base}/api/v2/app/version"));
-    if let Some(ref sid) = cookie {
-        req = req.header("Cookie", sid);
-    }
-
-    match req.send().await {
+    match apply_qb_auth(client.get(format!("{base}/api/v2/app/version")), &auth)
+        .send()
+        .await
+    {
         Ok(resp) if resp.status().is_success() => {
             let ver = resp.text().await.ok().map(|s| s.trim().to_string());
             ServiceHealth {
@@ -485,7 +505,8 @@ async fn check_qbittorrent_service(client: &Client, config: &AppConfig) -> Servi
             configured: false,
             reachable: false,
             version: None,
-            message: "Enter your qBittorrent WebUI password for live progress".to_string(),
+            message: "Enter your qBittorrent API key (qbt_...) or WebUI password for live progress"
+                .to_string(),
         },
         Ok(resp) => ServiceHealth {
             configured: true,

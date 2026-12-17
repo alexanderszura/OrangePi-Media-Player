@@ -249,13 +249,13 @@ export default function Settings() {
           </div>
 
           <div className="settings-field">
-            <label htmlFor="qbit-pass">qBittorrent Password</label>
+            <label htmlFor="qbit-pass">qBittorrent API Key (qbt_...) or Password</label>
             <input
               id="qbit-pass"
               type="password"
               value={config.qbittorrent_password}
               onChange={(e) => updateField("qbittorrent_password", e.target.value)}
-              placeholder="Your qBittorrent WebUI password"
+              placeholder="qbt_... API key or WebUI password"
             />
           </div>
         </div>
