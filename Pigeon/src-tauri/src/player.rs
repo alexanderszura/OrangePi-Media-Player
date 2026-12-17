@@ -403,15 +403,25 @@ fn write_pigeon_mpv_input_conf() -> Option<PathBuf> {
     let content = "\
 ESC quit
 BACKSPACE quit
-SPACE cycle pause
-ENTER cycle pause
-LEFT seek -10
-RIGHT seek 10
-UP add volume 5
-DOWN add volume -5
-m cycle mute
-a cycle audio
-s cycle sub
+q quit
+SPACE osd-msg cycle pause
+ENTER osd-msg cycle pause
+p osd-msg cycle pause
+k osd-msg cycle pause
+LEFT osd-msg-bar seek -10
+RIGHT osd-msg-bar seek 10
+Shift+LEFT osd-msg-bar seek -60
+Shift+RIGHT osd-msg-bar seek 60
+j osd-msg-bar seek -10
+l osd-msg-bar seek 10
+UP osd-msg-bar add volume 5
+DOWN osd-msg-bar add volume -5
+m osd-msg cycle mute
+a osd-msg cycle audio
+s osd-msg cycle sub
+v osd-msg cycle sub-visibility
+o show-progress
+TAB show-progress
 ";
     fs::write(&conf_path, content).ok()?;
     Some(conf_path)
@@ -650,11 +660,20 @@ pub async fn play_local_media(
             PlayerKind::Mpv => {
                 cmd.arg("--fs")
                     .arg("--no-border")
-                    .arg("--no-osc")
                     .arg("--keep-open=no")
                     .arg("--save-position-on-quit=no")
                     .arg("--hwdec=auto-safe")
-                    .arg("--osd-duration=1800");
+                    .arg("--osd-level=1")
+                    .arg("--osd-duration=1800")
+                    .arg("--osd-font-size=32")
+                    .arg("--osd-color=#F3F2EF")
+                    .arg("--osd-border-color=#0A0A0D")
+                    .arg("--osd-border-size=2")
+                    .arg("--osd-bar=yes")
+                    .arg("--osd-bar-align-y=0.88")
+                    .arg("--osd-bar-w=82")
+                    .arg("--osd-bar-h=1.8")
+                    .arg("--script-opts=osc-layout=bottombar,osc-seekbarstyle=bar,osc-seekbarhightlight=yes,osc-deadzonesize=0.8,osc-hidetimeout=2500,osc-fadeduration=150,osc-showwindowed=no,osc-windowcontrols=no,osc-boxalpha=70,osc-timems=no");
 
                 if let Some(ref title) = request.title {
                     if !title.trim().is_empty() {

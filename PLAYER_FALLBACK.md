@@ -1,32 +1,32 @@
-# Native Video Player & Option A Fallback Guide (Orange Pi 4 Pro)
+# Native Video Player Architecture & Orange Pi 4 Pro Guide
 
-Because the Orange Pi 4 Pro GPU does not reliably accelerate HTML5 `<video>` inside WebKitGTK/Tauri webviews, Pigeon delegates **100% of video decoding and rendering** to a native OS player (`mpv` preferred, with `vlc`/`ffplay` fallbacks) and controls it over `mpv`'s JSON IPC Unix socket (`--input-ipc-server`).
-
----
-
-## Current Implementation: Option B (Transparent React HUD over `mpv`)
-
-How Option B works:
-1. `Pigeon/src-tauri/src/player.rs` launches `mpv` borderless fullscreen with `--fs --no-border --no-osc --hwdec=auto-safe --input-ipc-server=<socket>` and a remote-friendly temporary `input.conf`.
-2. `Pigeon/src-tauri/tauri.conf.json` enables `"transparent": true` on the main window.
-3. While playing, `Pigeon/src/views/Media/Play.tsx` applies `.hud-transparent`, sets the window always-on-top, listens to live `mpv:state` IPC events (position, duration, pause, volume, audio/subtitle tracks), and renders a Netflix-style auto-hiding React HUD directly over `mpv`.
-
-### Requirements for Option B on Orange Pi 4 Pro
-- **Install `mpv`:**
-  ```bash
-  sudo apt update && sudo apt install -y mpv
-  ```
-- **Compositor required for window transparency:**
-  - On **X11**, an active compositor is required (e.g. XFCE's `xfwm4` with Compositing enabled, or `picom`). Without a compositor, a transparent Tauri window renders solid black over `mpv`.
-  - On **Wayland** (e.g. GNOME Mutter), some compositors restrict regular apps from staying above another fullscreen surface (`set_always_on_top`). If `mpv` stays above Pigeon on your compositor, Pigeon's bundled `input.conf` still handles keyboard/remote controls inside `mpv`, or switch to **Option A** below.
-- **Hardware decoding tuning:**
-  - In Pigeon **Settings → Extra Player Arguments**, you can test Orange Pi flags such as:
-    - `--hwdec=auto-safe` *(default)*
-    - `--vo=gpu --hwdec=v4l2m2m-copy` or `--vo=drm` *(if running without X11/Wayland)*
+Because the Orange Pi 4 Pro GPU does not reliably accelerate HTML5 `<video>` inside WebKitGTK/Tauri webviews, Pigeon delegates **100% of video decoding and rendering** to a native OS player (`mpv` preferred, with `vlc`/`ffplay` fallbacks) and syncs playback over `mpv`'s JSON IPC Unix socket (`--input-ipc-server`).
 
 ---
 
-## Fallback Plan: Option A (Pigeon-Themed Native `mpv` OSD — Zero WebView Overlay)
+## Active Implementation: Option A (Native Pigeon-Styled `mpv` OSD + Keyboard/Remote Controls)
+
+Option A is now the active implementation because Wayland compositors (and non-composited X11 sessions on SBCs) isolate window z-order and keyboard focus between separate top-level processes, causing a transparent Tauri HUD window and fullscreen `mpv` to fight over focus.
+
+With Option A, **one native fullscreen `mpv` window** handles both hardware-decoded video and all on-screen controls, while Pigeon drives resume timestamps and live SQLite progress sync over IPC:
+
+- **Built-in Pigeon `mpv` flags (`Pigeon/src-tauri/src/player.rs`):**
+  - `--fs --no-border --keep-open=no --save-position-on-quit=no --hwdec=auto-safe`
+  - Sleek bottom-bar OSC (`osc-layout=bottombar`, no window chrome, auto-hiding) + dark/light OSD bar (`--osd-bar=yes`).
+- **Built-in Keyboard / Remote Controls (bundled automatically via temporary `input.conf`):**
+  - `Left` / `Right` (or `J` / `L`): Seek `-10s` / `+10s` with on-screen progress bar
+  - `Shift+Left` / `Shift+Right`: Seek `-1m` / `+1m`
+  - `Space` / `Enter` / `P` / `K`: Play / Pause
+  - `Up` / `Down`: Volume `+5%` / `-5%`
+  - `M`: Mute
+  - `A`: Cycle Audio track
+  - `S` / `V`: Cycle Subtitles / Toggle subtitle visibility
+  - `O` / `Tab`: Show on-screen progress bar & timestamp
+  - `Esc` / `Backspace` / `Q`: Exit `mpv` and return immediately to Pigeon
+
+---
+
+## Optional Enhancements & Orange Pi 4 Pro Tuning
 
 Switch to **Option A** if Option B shows a black screen over `mpv`, lags when compositing a transparent WebKitGTK window on the Orange Pi 4 Pro GPU, or if your Wayland compositor prevents the HUD window from staying on top.
 
