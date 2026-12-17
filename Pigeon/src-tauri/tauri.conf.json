@@ -25,6 +25,7 @@
         "width": 800,
         "height": 600,
         "fullscreen": true,
+        "transparent": true,
         "devtools": true
       }
     ],

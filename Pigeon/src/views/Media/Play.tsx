@@ -1,12 +1,34 @@
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FaArrowLeft, FaDownload, FaGear, FaPlay, FaStop } from "react-icons/fa6";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  FaArrowLeft,
+  FaBackwardStep,
+  FaClosedCaptioning,
+  FaDownload,
+  FaForwardStep,
+  FaGear,
+  FaLanguage,
+  FaPause,
+  FaPlay,
+  FaVolumeHigh,
+  FaVolumeXmark,
+} from "react-icons/fa6";
 import { useDataProvider, WatchMetadata } from "../../dataContext";
 import { fetchTitleInfo } from "../../api";
 import {
   MediaAvailability,
+  PlayerStateEvent,
   getEpisodeMediaStatus,
   getMovieMediaStatus,
+  listenMpvState,
+  mpvSeek,
+  mpvSetAudioTrack,
+  mpvSetSubtitleTrack,
+  mpvSetVolume,
+  mpvToggleMute,
+  mpvTogglePause,
   playLocalMedia,
   requestMovieDownload,
   requestTvDownload,
@@ -30,11 +52,19 @@ type PlayState =
       episode: number;
     };
 
-type PlaybackPhase =
-  | "resolving"
-  | "playing"
-  | "unavailable"
-  | "error";
+type PlaybackPhase = "resolving" | "playing" | "unavailable" | "error";
+
+function formatTime(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return "0:00";
+  const sec = Math.floor(totalSeconds);
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const rem = sec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(rem).padStart(2, "0")}`;
+}
 
 function usePlayState(type: "tv" | "movie"): PlayState | null {
   const { id, season, episode } = useParams<{
@@ -71,6 +101,27 @@ function usePlayState(type: "tv" | "movie"): PlayState | null {
   }, [type, id, season, episode]);
 }
 
+async function setWindowHudMode(enabled: boolean) {
+  if (enabled) {
+    document.documentElement.classList.add("hud-transparent");
+    document.body.classList.add("hud-transparent");
+  } else {
+    document.documentElement.classList.remove("hud-transparent");
+    document.body.classList.remove("hud-transparent");
+  }
+
+  if (!isTauri()) return;
+  try {
+    const win = getCurrentWindow();
+    await win.setAlwaysOnTop(enabled);
+    if (enabled) {
+      await win.setFocus();
+    }
+  } catch {
+    // Gracefully ignore on compositors that restrict always-on-top
+  }
+}
+
 export default function Play({ type }: PlayProps) {
   const { getWatched } = useDataProvider();
   const navigate = useNavigate();
@@ -86,13 +137,140 @@ export default function Play({ type }: PlayProps) {
   const [phase, setPhase] = useState<PlaybackPhase>("resolving");
   const [titleLabel, setTitleLabel] = useState<string>("Loading...");
   const [availability, setAvailability] = useState<MediaAvailability | null>(null);
-  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
+  // Live mpv IPC HUD state
+  const [playerState, setPlayerState] = useState<PlayerStateEvent | null>(null);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [scrubValue, setScrubValue] = useState<number | null>(null);
+
   const launchedRef = useRef(false);
   const metadataRef = useRef<WatchMetadata | undefined>(undefined);
+  const hideTimerRef = useRef<number | null>(null);
+
+  const wakeHud = useCallback(
+    (keepOpen = false) => {
+      setHudVisible(true);
+      if (hideTimerRef.current != null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      if (!keepOpen) {
+        hideTimerRef.current = window.setTimeout(() => {
+          setHudVisible(false);
+        }, 3500);
+      }
+    },
+    []
+  );
+
+  // Subscribe to live mpv IPC events from Rust
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listenMpvState((nextState) => {
+      setPlayerState(nextState);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  // Keep HUD visible whenever paused
+  useEffect(() => {
+    if (phase !== "playing") return;
+    if (playerState?.paused) {
+      wakeHud(true);
+    } else {
+      wakeHud(false);
+    }
+  }, [phase, playerState?.paused, wakeHud]);
+
+  // Toggle transparent always-on-top HUD window while playing
+  useEffect(() => {
+    if (phase !== "playing") {
+      void setWindowHudMode(false);
+      return;
+    }
+
+    void setWindowHudMode(true);
+    // Re-assert overlay focus right after mpv creates its native window
+    const raiseTimer = window.setTimeout(() => {
+      void setWindowHudMode(true);
+    }, 650);
+
+    return () => {
+      window.clearTimeout(raiseTimer);
+      void setWindowHudMode(false);
+    };
+  }, [phase]);
+
+  const handleStopAndExit = useCallback(async () => {
+    await stopExternalPlayer();
+    await setWindowHudMode(false);
+    navigate(-1);
+  }, [navigate]);
+
+  // Keyboard & remote controls when the transparent HUD is active
+  useEffect(() => {
+    if (phase !== "playing") return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      wakeHud(Boolean(playerState?.paused));
+
+      switch (e.key) {
+        case "Escape":
+        case "Backspace":
+          e.preventDefault();
+          void handleStopAndExit();
+          break;
+        case " ":
+        case "k":
+        case "K":
+          e.preventDefault();
+          void mpvTogglePause();
+          break;
+        case "Enter": {
+          const active = document.activeElement as HTMLElement | null;
+          if (!active || active === document.body) {
+            e.preventDefault();
+            void mpvTogglePause();
+          }
+          break;
+        }
+        case "ArrowLeft":
+          e.preventDefault();
+          void mpvSeek(-10, "relative");
+          break;
+        case "ArrowRight":
+          e.preventDefault();
+          void mpvSeek(10, "relative");
+          break;
+        case "ArrowUp":
+          e.preventDefault();
+          void mpvSetVolume((playerState?.volume ?? 100) + 5);
+          break;
+        case "ArrowDown":
+          e.preventDefault();
+          void mpvSetVolume((playerState?.volume ?? 100) - 5);
+          break;
+        case "m":
+        case "M":
+          e.preventDefault();
+          void mpvToggleMute();
+          break;
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [phase, playerState?.paused, playerState?.volume, wakeHud, handleStopAndExit]);
 
   const launchNativePlayer = useCallback(
     async (
@@ -101,9 +279,9 @@ export default function Play({ type }: PlayProps) {
       startTime: number,
       meta?: WatchMetadata
     ) => {
-      setActiveFilePath(filePath);
       setPhase("playing");
       setErrorMessage(null);
+      wakeHud(false);
 
       try {
         await playLocalMedia({
@@ -118,13 +296,15 @@ export default function Play({ type }: PlayProps) {
           posterPath: meta?.poster_path ?? null,
           backdropPath: meta?.backdrop_path ?? null,
         });
+        await setWindowHudMode(false);
         navigate(-1);
       } catch (err) {
+        await setWindowHudMode(false);
         setPhase("error");
         setErrorMessage(String(err));
       }
     },
-    [navigate]
+    [navigate, wakeHud]
   );
 
   const resolveAndPlay = useCallback(async () => {
@@ -211,7 +391,11 @@ export default function Play({ type }: PlayProps) {
     void resolveAndPlay();
 
     return () => {
+      if (hideTimerRef.current != null) {
+        window.clearTimeout(hideTimerRef.current);
+      }
       void stopExternalPlayer();
+      void setWindowHudMode(false);
     };
   }, [playState, resolveAndPlay]);
 
@@ -274,6 +458,31 @@ export default function Play({ type }: PlayProps) {
     }
   };
 
+  const handleCycleAudio = () => {
+    const tracks = playerState?.audio_tracks ?? [];
+    if (tracks.length === 0) return;
+    const idx = tracks.findIndex((t) => t.id === playerState?.current_aid);
+    const next = tracks[(idx + 1) % tracks.length];
+    if (next) {
+      void mpvSetAudioTrack(next.id);
+    }
+  };
+
+  const handleCycleSubtitles = () => {
+    const tracks = playerState?.subtitle_tracks ?? [];
+    if (tracks.length === 0) return;
+    if (playerState?.current_sid == null) {
+      void mpvSetSubtitleTrack(tracks[0].id);
+      return;
+    }
+    const idx = tracks.findIndex((t) => t.id === playerState.current_sid);
+    if (idx === -1 || idx === tracks.length - 1) {
+      void mpvSetSubtitleTrack(null);
+    } else {
+      void mpvSetSubtitleTrack(tracks[idx + 1].id);
+    }
+  };
+
   if (!playState) {
     return (
       <div className="player player--native">
@@ -291,6 +500,151 @@ export default function Play({ type }: PlayProps) {
     );
   }
 
+  // Option B: Transparent fullscreen HUD overlaid over hardware-decoded mpv
+  if (phase === "playing") {
+    const duration = playerState?.duration ?? 0;
+    const currentTime = scrubValue ?? playerState?.time_pos ?? 0;
+    const paused = playerState?.paused ?? false;
+    const muted = playerState?.muted ?? false;
+    const volume = Math.round(playerState?.volume ?? 100);
+    const activeAudio = playerState?.audio_tracks.find(
+      (t) => t.id === playerState?.current_aid
+    );
+    const activeSub = playerState?.subtitle_tracks.find(
+      (t) => t.id === playerState?.current_sid
+    );
+
+    return (
+      <div
+        className={`player player--hud ${hudVisible ? "" : "player--controls-hidden"}`}
+        onMouseMove={() => wakeHud(paused)}
+        onClick={() => {
+          wakeHud(!paused);
+          void mpvTogglePause();
+        }}
+      >
+        <div className="player__scrim player__scrim--top" />
+        <div className="player__scrim player__scrim--bottom" />
+
+        <div
+          className="player__top-bar"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="player__back-button"
+            aria-label="Stop and return"
+            onClick={() => void handleStopAndExit()}
+          >
+            <FaArrowLeft />
+          </button>
+          <h1 className="player__hud-title">{titleLabel}</h1>
+        </div>
+
+        {paused && (
+          <div className="player__center-badge" aria-hidden="true">
+            <FaPlay />
+          </div>
+        )}
+
+        <div
+          className="player__bottom-bar"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="player__timeline">
+            <span className="player__time">{formatTime(currentTime)}</span>
+            <input
+              type="range"
+              className="player__scrubber"
+              aria-label="Seek timeline"
+              min={0}
+              max={Math.max(1, Math.floor(duration))}
+              value={Math.min(Math.floor(currentTime), Math.max(1, Math.floor(duration)))}
+              onChange={(e) => setScrubValue(Number(e.target.value))}
+              onMouseUp={(e) => {
+                const target = Number((e.target as HTMLInputElement).value);
+                setScrubValue(null);
+                void mpvSeek(target, "absolute");
+              }}
+              onKeyUp={(e) => {
+                const target = Number((e.target as HTMLInputElement).value);
+                setScrubValue(null);
+                void mpvSeek(target, "absolute");
+              }}
+            />
+            <span className="player__time">{formatTime(duration)}</span>
+          </div>
+
+          <div className="player__controls-row">
+            <div className="player__controls-group">
+              <button
+                type="button"
+                className="player__hud-btn"
+                aria-label="Rewind 10 seconds"
+                onClick={() => void mpvSeek(-10, "relative")}
+              >
+                <FaBackwardStep /> -10s
+              </button>
+
+              <button
+                type="button"
+                className="player__hud-btn player__hud-btn--primary"
+                aria-label={paused ? "Resume playback" : "Pause playback"}
+                onClick={() => void mpvTogglePause()}
+              >
+                {paused ? <FaPlay /> : <FaPause />}
+                {paused ? "Play" : "Pause"}
+              </button>
+
+              <button
+                type="button"
+                className="player__hud-btn"
+                aria-label="Forward 10 seconds"
+                onClick={() => void mpvSeek(10, "relative")}
+              >
+                +10s <FaForwardStep />
+              </button>
+            </div>
+
+            <div className="player__controls-group">
+              <button
+                type="button"
+                className="player__hud-btn"
+                aria-label={muted ? "Unmute" : "Mute"}
+                onClick={() => void mpvToggleMute()}
+              >
+                {muted ? <FaVolumeXmark /> : <FaVolumeHigh />}
+                {muted ? "Muted" : `${volume}%`}
+              </button>
+
+              {(playerState?.audio_tracks.length ?? 0) > 1 && (
+                <button
+                  type="button"
+                  className="player__hud-btn"
+                  aria-label="Cycle audio track"
+                  onClick={handleCycleAudio}
+                >
+                  <FaLanguage /> {activeAudio?.label ?? "Audio"}
+                </button>
+              )}
+
+              {(playerState?.subtitle_tracks.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className="player__hud-btn"
+                  aria-label="Cycle subtitles"
+                  onClick={handleCycleSubtitles}
+                >
+                  <FaClosedCaptioning /> {activeSub ? activeSub.label : "Subs: Off"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="player player--native">
       <div className="player__card">
@@ -302,30 +656,6 @@ export default function Play({ type }: PlayProps) {
             <span className="loading-spinner" />
             <span>Locating local media file...</span>
           </div>
-        )}
-
-        {phase === "playing" && (
-          <>
-            <p className="player__subtitle">
-              Playing in external system player (hardware-accelerated outside WebView).
-              Close the player window or press Q / Esc to return.
-            </p>
-            {activeFilePath && (
-              <code className="player__path">{activeFilePath}</code>
-            )}
-            <div className="player__actions">
-              <button
-                type="button"
-                className="player__action-btn player__action-btn--primary"
-                onClick={async () => {
-                  await stopExternalPlayer();
-                  navigate(-1);
-                }}
-              >
-                <FaStop /> Stop Playback
-              </button>
-            </div>
-          </>
         )}
 
         {phase === "unavailable" && (

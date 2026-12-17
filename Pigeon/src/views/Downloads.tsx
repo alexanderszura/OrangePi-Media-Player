@@ -60,9 +60,9 @@ export default function Downloads() {
     void loadDownloads();
   }, [loadDownloads]);
 
-  // Poll automatically while on the Downloads page (faster when active downloads exist)
+  // Poll automatically while on the Downloads page (every 2s when active downloads exist)
   useEffect(() => {
-    const intervalMs = overview.active.length > 0 ? 3000 : 8000;
+    const intervalMs = overview.active.length > 0 ? 2000 : 8000;
     const timer = window.setInterval(() => {
       void loadDownloads(false);
     }, intervalMs);
@@ -224,6 +224,9 @@ export default function Downloads() {
                           <div className="download-row__meta">
                             {item.subtitle && <span>{item.subtitle}</span>}
                             <span>{item.progress.toFixed(1)}%</span>
+                            {item.download_speed_bps != null && item.download_speed_bps > 0 && (
+                              <span>{formatBytes(item.download_speed_bps)}/s</span>
+                            )}
                             {item.size_bytes > 0 && (
                               <span>
                                 {formatBytes(downloadedBytes)} /{" "}

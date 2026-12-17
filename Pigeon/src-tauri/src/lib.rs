@@ -51,6 +51,12 @@ pub fn run() {
             arr::cancel_active_download,
             player::play_local_media,
             player::stop_external_player,
+            player::mpv_toggle_pause,
+            player::mpv_seek,
+            player::mpv_set_volume,
+            player::mpv_toggle_mute,
+            player::mpv_set_audio_track,
+            player::mpv_set_subtitle_track,
             update::check_device_update,
             update::update
         ])

@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface AppConfig {
   media_dir: string;
@@ -6,6 +7,9 @@ export interface AppConfig {
   radarr_api_key: string;
   sonarr_url: string;
   sonarr_api_key: string;
+  qbittorrent_url: string;
+  qbittorrent_username: string;
+  qbittorrent_password: string;
   player_command: string;
   player_extra_args: string;
 }
@@ -54,6 +58,7 @@ export interface StackStatus {
   media_dir: string;
   radarr: ServiceHealth;
   sonarr: ServiceHealth;
+  qbittorrent: ServiceHealth;
   player_detected: string | null;
   player_message: string;
 }
@@ -94,6 +99,9 @@ const DEFAULT_CONFIG: AppConfig = {
   radarr_api_key: "",
   sonarr_url: "http://localhost:8989",
   sonarr_api_key: "",
+  qbittorrent_url: "http://localhost:8080",
+  qbittorrent_username: "admin",
+  qbittorrent_password: "",
   player_command: "auto",
   player_extra_args: "",
 };
@@ -136,6 +144,12 @@ export async function testMediaStack(): Promise<StackStatus> {
         message: "Requires desktop Tauri runtime",
       },
       sonarr: {
+        configured: false,
+        reachable: false,
+        version: null,
+        message: "Requires desktop Tauri runtime",
+      },
+      qbittorrent: {
         configured: false,
         reachable: false,
         version: null,
@@ -234,6 +248,70 @@ export async function stopExternalPlayer(): Promise<void> {
   await invoke("stop_external_player");
 }
 
+export interface MediaTrack {
+  id: number;
+  label: string;
+  lang: string | null;
+  selected: boolean;
+}
+
+export interface PlayerStateEvent {
+  playing: boolean;
+  paused: boolean;
+  time_pos: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  audio_tracks: MediaTrack[];
+  subtitle_tracks: MediaTrack[];
+  current_aid: number | null;
+  current_sid: number | null;
+  player_used: string;
+  ipc_connected: boolean;
+}
+
+export async function listenMpvState(
+  handler: (state: PlayerStateEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return await listen<PlayerStateEvent>("mpv:state", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function mpvTogglePause(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("mpv_toggle_pause");
+}
+
+export async function mpvSeek(
+  seconds: number,
+  mode: "relative" | "absolute" = "relative",
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("mpv_seek", { seconds, mode });
+}
+
+export async function mpvSetVolume(volume: number): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("mpv_set_volume", { volume });
+}
+
+export async function mpvToggleMute(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("mpv_toggle_mute");
+}
+
+export async function mpvSetAudioTrack(id: number): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("mpv_set_audio_track", { id });
+}
+
+export async function mpvSetSubtitleTrack(id: number | null): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("mpv_set_subtitle_track", { id });
+}
+
 export interface ActiveDownloadItem {
   queue_id: number;
   source: "radarr" | "sonarr" | string;
@@ -244,6 +322,7 @@ export interface ActiveDownloadItem {
   progress: number;
   size_bytes: number;
   size_left_bytes: number;
+  download_speed_bps: number | null;
   status: string;
   time_left: string | null;
 }

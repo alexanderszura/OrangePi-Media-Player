@@ -69,6 +69,7 @@ pub struct StackStatus {
     pub media_dir: String,
     pub radarr: ServiceHealth,
     pub sonarr: ServiceHealth,
+    pub qbittorrent: ServiceHealth,
     pub player_detected: Option<String>,
     pub player_message: String,
 }
@@ -102,6 +103,35 @@ struct RootFolder {
 #[serde(rename_all = "camelCase")]
 struct QualityProfile {
     id: i64,
+    name: String,
+}
+
+fn select_preferred_quality_profile_id(profiles: &[QualityProfile]) -> Option<i64> {
+    if let Some(p) = profiles.iter().find(|p| {
+        let lower = p.name.to_ascii_lowercase();
+        lower.contains("720p") && lower.contains("1080p")
+    }) {
+        return Some(p.id);
+    }
+    if let Some(p) = profiles.iter().find(|p| {
+        let lower = p.name.to_ascii_lowercase();
+        lower.contains("1080p") && !lower.contains("2160") && !lower.contains("4k")
+    }) {
+        return Some(p.id);
+    }
+    if let Some(p) = profiles
+        .iter()
+        .find(|p| p.name.to_ascii_lowercase().contains("720p"))
+    {
+        return Some(p.id);
+    }
+    if let Some(p) = profiles.iter().find(|p| {
+        let lower = p.name.to_ascii_lowercase();
+        lower != "any" && lower != "sd"
+    }) {
+        return Some(p.id);
+    }
+    profiles.first().map(|p| p.id)
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,14 +173,22 @@ struct QueuePage<T> {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct QueueStatusMessage {
+    messages: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RadarrQueueRecord {
     id: i64,
     movie_id: Option<i64>,
+    download_id: Option<String>,
     title: Option<String>,
     size: Option<f64>,
     sizeleft: Option<f64>,
     status: Option<String>,
     timeleft: Option<String>,
+    status_messages: Option<Vec<QueueStatusMessage>>,
     movie: Option<RadarrMovie>,
 }
 
@@ -201,13 +239,211 @@ struct SonarrQueueRecord {
     id: i64,
     series_id: Option<i64>,
     episode_id: Option<i64>,
+    download_id: Option<String>,
     title: Option<String>,
     size: Option<f64>,
     sizeleft: Option<f64>,
     status: Option<String>,
     timeleft: Option<String>,
+    status_messages: Option<Vec<QueueStatusMessage>>,
     series: Option<SonarrSeries>,
     episode: Option<SonarrEpisode>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct QbTorrent {
+    hash: String,
+    progress: f64,
+    size: i64,
+    amount_left: i64,
+    dlspeed: i64,
+    eta: i64,
+    state: String,
+}
+
+fn format_eta_seconds(eta: i64) -> Option<String> {
+    if eta <= 0 || eta >= 8_640_000 {
+        return None;
+    }
+    let hours = eta / 3600;
+    let mins = (eta % 3600) / 60;
+    let secs = eta % 60;
+    if hours > 0 {
+        Some(format!("{hours:02}:{mins:02}:{secs:02}"))
+    } else {
+        Some(format!("{mins:02}:{secs:02}"))
+    }
+}
+
+fn form_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+async fn qbittorrent_login_cookie(client: &Client, config: &AppConfig) -> Result<Option<String>, String> {
+    let base = config.qbittorrent_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("qBittorrent URL is not set".to_string());
+    }
+
+    if config.qbittorrent_username.trim().is_empty() && config.qbittorrent_password.is_empty() {
+        return Ok(None);
+    }
+
+    let body = format!(
+        "username={}&password={}",
+        form_encode_component(config.qbittorrent_username.trim()),
+        form_encode_component(&config.qbittorrent_password),
+    );
+
+    let resp = client
+        .post(format!("{base}/api/v2/auth/login"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Referer", base)
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("Unreachable: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Login failed (HTTP {})", resp.status()));
+    }
+
+    let sid = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|s| s.split(';').next())
+        .find(|pair| pair.trim_start().starts_with("SID="))
+        .map(|s| s.trim().to_string());
+
+    let text = resp.text().await.unwrap_or_default();
+    if text.trim().eq_ignore_ascii_case("Fails.") {
+        return Err("Invalid qBittorrent username or password".to_string());
+    }
+
+    Ok(sid)
+}
+
+async fn fetch_qbittorrent_map(client: &Client, config: &AppConfig) -> HashMap<String, QbTorrent> {
+    let base = config.qbittorrent_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return HashMap::new();
+    }
+
+    let cookie = match qbittorrent_login_cookie(client, config).await {
+        Ok(c) => c,
+        Err(_) => None,
+    };
+
+    let mut req = client.get(format!("{base}/api/v2/torrents/info"));
+    if let Some(ref sid) = cookie {
+        req = req.header("Cookie", sid);
+    }
+
+    let Ok(resp) = req.send().await else {
+        return HashMap::new();
+    };
+    if !resp.status().is_success() {
+        return HashMap::new();
+    }
+
+    let Ok(torrents) = resp.json::<Vec<QbTorrent>>().await else {
+        return HashMap::new();
+    };
+
+    torrents
+        .into_iter()
+        .map(|t| (t.hash.to_ascii_lowercase(), t))
+        .collect()
+}
+
+async fn check_qbittorrent_service(client: &Client, config: &AppConfig) -> ServiceHealth {
+    let base = config.qbittorrent_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return ServiceHealth {
+            configured: false,
+            reachable: false,
+            version: None,
+            message: "qBittorrent URL is not set (optional, enables real-time %)".to_string(),
+        };
+    }
+
+    let cookie = match qbittorrent_login_cookie(client, config).await {
+        Ok(c) => c,
+        Err(msg) => {
+            return ServiceHealth {
+                configured: !config.qbittorrent_password.is_empty(),
+                reachable: false,
+                version: None,
+                message: msg,
+            };
+        }
+    };
+
+    let mut req = client.get(format!("{base}/api/v2/app/version"));
+    if let Some(ref sid) = cookie {
+        req = req.header("Cookie", sid);
+    }
+
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let ver = resp.text().await.ok().map(|s| s.trim().to_string());
+            ServiceHealth {
+                configured: true,
+                reachable: true,
+                version: ver.clone(),
+                message: format!(
+                    "Connected{} (live % active)",
+                    ver.map(|v| format!(" ({v})")).unwrap_or_default()
+                ),
+            }
+        }
+        Ok(resp) if resp.status().as_u16() == 403 => ServiceHealth {
+            configured: false,
+            reachable: false,
+            version: None,
+            message: "Enter your qBittorrent WebUI password for live progress".to_string(),
+        },
+        Ok(resp) => ServiceHealth {
+            configured: true,
+            reachable: false,
+            version: None,
+            message: format!("HTTP {} from qBittorrent", resp.status()),
+        },
+        Err(err) => ServiceHealth {
+            configured: true,
+            reachable: false,
+            version: None,
+            message: format!("Unreachable: {err}"),
+        },
+    }
+}
+
+fn format_queue_status(
+    status: Option<&str>,
+    status_messages: Option<&[QueueStatusMessage]>,
+) -> String {
+    let base = status.unwrap_or("downloading");
+    let detail = status_messages
+        .and_then(|list| {
+            list.iter()
+                .filter_map(|m| m.messages.as_ref())
+                .flatten()
+                .find(|msg| !msg.trim().is_empty())
+        });
+    match detail {
+        Some(msg) => format!("{base} — {msg}"),
+        None => base.to_string(),
+    }
 }
 
 fn build_client() -> Result<Client, String> {
@@ -648,6 +884,7 @@ pub async fn test_media_stack(db: tauri::State<'_, Database>) -> Result<StackSta
     let media_dir_exists = !config.media_dir.trim().is_empty() && Path::new(&config.media_dir).is_dir();
     let radarr = check_arr_service(&client, "Radarr", &config.radarr_url, &config.radarr_api_key).await;
     let sonarr = check_arr_service(&client, "Sonarr", &config.sonarr_url, &config.sonarr_api_key).await;
+    let qbittorrent = check_qbittorrent_service(&client, &config).await;
 
     let detected = detect_player(&config.player_command);
     let (player_detected, player_message) = match detected {
@@ -666,6 +903,7 @@ pub async fn test_media_stack(db: tauri::State<'_, Database>) -> Result<StackSta
         media_dir: config.media_dir,
         radarr,
         sonarr,
+        qbittorrent,
         player_detected,
         player_message,
     })
@@ -736,20 +974,37 @@ pub async fn get_movie_media_status(
                                 if let Some(item) =
                                     queue.records.into_iter().find(|r| r.movie_id == Some(movie.id))
                                 {
-                                    let pct = compute_queue_progress(item.size, item.sizeleft);
-                                    let status_text = match (item.status, item.timeleft) {
-                                        (Some(s), Some(t)) if !t.is_empty() => {
-                                            format!("{s} ({t} left)")
-                                        }
-                                        (Some(s), _) => s,
-                                        _ => "Downloading".to_string(),
+                                    let qb_map = fetch_qbittorrent_map(&client, &config).await;
+                                    let live = item
+                                        .download_id
+                                        .as_deref()
+                                        .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
+
+                                    let pct = live
+                                        .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
+                                        .or_else(|| compute_queue_progress(item.size, item.sizeleft));
+                                    let time_left = live
+                                        .and_then(|t| format_eta_seconds(t.eta))
+                                        .or_else(|| item.timeleft.filter(|t| !t.trim().is_empty()));
+                                    let status_base = live
+                                        .map(|t| t.state.as_str())
+                                        .or(item.status.as_deref());
+                                    let status_fmt = format_queue_status(
+                                        status_base,
+                                        item.status_messages.as_deref(),
+                                    );
+                                    let status_text = match time_left {
+                                        Some(t) => format!("{status_fmt} ({t} left)"),
+                                        None => status_fmt,
                                     };
                                     return Ok(MediaAvailability {
                                         state: "downloading".to_string(),
                                         file_path: None,
                                         progress: pct,
                                         status_text: Some(status_text),
-                                        size_bytes: item.size.map(|s| s as u64),
+                                        size_bytes: live
+                                            .map(|t| t.size.max(0) as u64)
+                                            .or_else(|| item.size.map(|s| s as u64)),
                                         arr_id: Some(movie.id),
                                     });
                                 }
@@ -889,6 +1144,12 @@ pub async fn get_tv_season_status(
                 Err(_) => HashMap::new(),
             };
 
+            let qb_map = if !queue_map.is_empty() {
+                fetch_qbittorrent_map(&client, &config).await
+            } else {
+                HashMap::new()
+            };
+
             if let Ok(resp) = episodes_resp {
                 if let Ok(episodes) = resp.json::<Vec<SonarrEpisode>>().await {
                     for ep in episodes {
@@ -924,11 +1185,26 @@ pub async fn get_tv_season_status(
                                 MediaAvailability::not_found()
                             }
                         } else if let Some(q) = queue_map.get(&ep.id) {
-                            let pct = compute_queue_progress(q.size, q.sizeleft);
-                            let status_text = match (&q.status, &q.timeleft) {
-                                (Some(s), Some(t)) if !t.is_empty() => format!("{s} ({t} left)"),
-                                (Some(s), _) => s.clone(),
-                                _ => "Downloading".to_string(),
+                            let live = q
+                                .download_id
+                                .as_deref()
+                                .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
+                            let pct = live
+                                .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
+                                .or_else(|| compute_queue_progress(q.size, q.sizeleft));
+                            let time_left = live
+                                .and_then(|t| format_eta_seconds(t.eta))
+                                .or_else(|| q.timeleft.clone().filter(|t| !t.trim().is_empty()));
+                            let status_base = live
+                                .map(|t| t.state.as_str())
+                                .or(q.status.as_deref());
+                            let status_fmt = format_queue_status(
+                                status_base,
+                                q.status_messages.as_deref(),
+                            );
+                            let status_text = match time_left {
+                                Some(t) => format!("{status_fmt} ({t} left)"),
+                                None => status_fmt,
                             };
                             MediaAvailability {
                                 state: "downloading".to_string(),
@@ -1139,9 +1415,7 @@ pub async fn request_movie_download(
         .await
         .map_err(|e| format!("Invalid Radarr quality profiles response: {e}"))?;
 
-    let quality_profile_id = profiles
-        .first()
-        .map(|p| p.id)
+    let quality_profile_id = select_preferred_quality_profile_id(&profiles)
         .ok_or_else(|| "No Quality Profile configured in Radarr.".to_string())?;
 
     // 3. Lookup movie by TMDB ID
@@ -1242,9 +1516,7 @@ pub async fn request_tv_download(
                 .await
                 .map_err(|e| format!("Invalid Sonarr quality profiles response: {e}"))?;
 
-            let quality_profile_id = profiles
-                .first()
-                .map(|p| p.id)
+            let quality_profile_id = select_preferred_quality_profile_id(&profiles)
                 .ok_or_else(|| "No Quality Profile configured in Sonarr.".to_string())?;
 
             let lookup_list: Vec<Value> = client
@@ -1491,6 +1763,7 @@ pub struct ActiveDownloadItem {
     pub progress: f64,
     pub size_bytes: u64,
     pub size_left_bytes: u64,
+    pub download_speed_bps: Option<u64>,
     pub status: String,
     pub time_left: Option<String>,
 }
@@ -1572,6 +1845,7 @@ pub async fn get_downloads_overview(
 ) -> Result<DownloadsOverview, String> {
     let config = get_config(&db)?;
     let client = build_client()?;
+    let qb_map = fetch_qbittorrent_map(&client, &config).await;
 
     let mut active: Vec<ActiveDownloadItem> = Vec::new();
     let mut downloaded: Vec<DownloadedMediaItem> = Vec::new();
@@ -1589,7 +1863,13 @@ pub async fn get_downloads_overview(
         {
             if let Ok(queue) = resp.json::<QueuePage<RadarrQueueRecord>>().await {
                 for rec in queue.records {
-                    let progress = compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0);
+                    let live = rec
+                        .download_id
+                        .as_deref()
+                        .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
+                    let progress = live
+                        .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
+                        .unwrap_or_else(|| compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0));
                     let title = rec
                         .movie
                         .as_ref()
@@ -1597,6 +1877,20 @@ pub async fn get_downloads_overview(
                         .or_else(|| rec.title.clone())
                         .unwrap_or_else(|| "Movie Download".to_string());
                     let subtitle = rec.movie.as_ref().and_then(|_| rec.title.clone());
+                    let size_bytes = live
+                        .map(|t| t.size.max(0) as u64)
+                        .unwrap_or_else(|| rec.size.unwrap_or(0.0).max(0.0) as u64);
+                    let size_left_bytes = live
+                        .map(|t| t.amount_left.max(0) as u64)
+                        .unwrap_or_else(|| rec.sizeleft.unwrap_or(0.0).max(0.0) as u64);
+                    let download_speed_bps = live
+                        .and_then(|t| if t.dlspeed > 0 { Some(t.dlspeed as u64) } else { None });
+                    let status_base = live
+                        .map(|t| t.state.as_str())
+                        .or(rec.status.as_deref());
+                    let time_left = live
+                        .and_then(|t| format_eta_seconds(t.eta))
+                        .or_else(|| rec.timeleft.filter(|t| !t.trim().is_empty()));
 
                     active.push(ActiveDownloadItem {
                         queue_id: rec.id,
@@ -1606,10 +1900,14 @@ pub async fn get_downloads_overview(
                         title,
                         subtitle,
                         progress,
-                        size_bytes: rec.size.unwrap_or(0.0).max(0.0) as u64,
-                        size_left_bytes: rec.sizeleft.unwrap_or(0.0).max(0.0) as u64,
-                        status: rec.status.unwrap_or_else(|| "downloading".to_string()),
-                        time_left: rec.timeleft.filter(|t| !t.trim().is_empty()),
+                        size_bytes,
+                        size_left_bytes,
+                        download_speed_bps,
+                        status: format_queue_status(
+                            status_base,
+                            rec.status_messages.as_deref(),
+                        ),
+                        time_left,
                     });
                 }
             }
@@ -1677,7 +1975,13 @@ pub async fn get_downloads_overview(
         {
             if let Ok(queue) = resp.json::<QueuePage<SonarrQueueRecord>>().await {
                 for rec in queue.records {
-                    let progress = compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0);
+                    let live = rec
+                        .download_id
+                        .as_deref()
+                        .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
+                    let progress = live
+                        .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
+                        .unwrap_or_else(|| compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0));
                     let title = rec
                         .series
                         .as_ref()
@@ -1694,6 +1998,20 @@ pub async fn get_downloads_overview(
                         }),
                         None => rec.title.clone(),
                     };
+                    let size_bytes = live
+                        .map(|t| t.size.max(0) as u64)
+                        .unwrap_or_else(|| rec.size.unwrap_or(0.0).max(0.0) as u64);
+                    let size_left_bytes = live
+                        .map(|t| t.amount_left.max(0) as u64)
+                        .unwrap_or_else(|| rec.sizeleft.unwrap_or(0.0).max(0.0) as u64);
+                    let download_speed_bps = live
+                        .and_then(|t| if t.dlspeed > 0 { Some(t.dlspeed as u64) } else { None });
+                    let status_base = live
+                        .map(|t| t.state.as_str())
+                        .or(rec.status.as_deref());
+                    let time_left = live
+                        .and_then(|t| format_eta_seconds(t.eta))
+                        .or_else(|| rec.timeleft.filter(|t| !t.trim().is_empty()));
 
                     active.push(ActiveDownloadItem {
                         queue_id: rec.id,
@@ -1703,10 +2021,14 @@ pub async fn get_downloads_overview(
                         title,
                         subtitle,
                         progress,
-                        size_bytes: rec.size.unwrap_or(0.0).max(0.0) as u64,
-                        size_left_bytes: rec.sizeleft.unwrap_or(0.0).max(0.0) as u64,
-                        status: rec.status.unwrap_or_else(|| "downloading".to_string()),
-                        time_left: rec.timeleft.filter(|t| !t.trim().is_empty()),
+                        size_bytes,
+                        size_left_bytes,
+                        download_speed_bps,
+                        status: format_queue_status(
+                            status_base,
+                            rec.status_messages.as_deref(),
+                        ),
+                        time_left,
                     });
                 }
             }

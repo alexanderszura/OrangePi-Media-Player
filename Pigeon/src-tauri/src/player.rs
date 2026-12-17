@@ -1,13 +1,15 @@
 use crate::database::{load_app_config, save_watch_progress_conn, Database};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerKind {
@@ -34,9 +36,14 @@ impl DetectedPlayer {
     }
 }
 
+struct ActiveSession {
+    stop_flag: Arc<AtomicBool>,
+    ipc_socket: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct ActivePlayer {
-    stop_flag: Mutex<Option<Arc<AtomicBool>>>,
+    session: Mutex<Option<ActiveSession>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,6 +67,30 @@ pub struct PlaybackResult {
     pub time_watched: i64,
     pub total_time: i64,
     pub player_used: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaTrack {
+    pub id: i64,
+    pub label: String,
+    pub lang: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayerStateEvent {
+    pub playing: bool,
+    pub paused: bool,
+    pub time_pos: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub audio_tracks: Vec<MediaTrack>,
+    pub subtitle_tracks: Vec<MediaTrack>,
+    pub current_aid: Option<i64>,
+    pub current_sid: Option<i64>,
+    pub player_used: String,
+    pub ipc_connected: bool,
 }
 
 fn find_in_path(binary: &str) -> Option<String> {
@@ -138,13 +169,128 @@ pub fn detect_player(configured: &str) -> Option<DetectedPlayer> {
     Some(DetectedPlayer { kind, binary })
 }
 
+#[cfg(unix)]
+fn mpv_ipc_command(socket_path: &Path, command: Value) -> Result<Option<Value>, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|e| format!("Failed to connect to mpv IPC: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
+
+    let payload = format!(
+        "{}\n",
+        json!({
+            "command": command,
+            "request_id": 1
+        })
+    );
+    stream
+        .write_all(payload.as_bytes())
+        .map_err(|e| format!("Failed to write mpv IPC command: {e}"))?;
+
+    let mut reader = BufReader::new(stream);
+    for _ in 0..10 {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                    if val.get("request_id").and_then(|v| v.as_i64()) == Some(1) {
+                        if val.get("error").and_then(|v| v.as_str()) == Some("success") {
+                            return Ok(val.get("data").cloned());
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(not(unix))]
+fn mpv_ipc_command(_socket_path: &Path, _command: Value) -> Result<Option<Value>, String> {
+    Err("mpv IPC control is only supported on Unix systems.".to_string())
+}
+
+fn send_active_mpv_command(
+    active: &tauri::State<'_, ActivePlayer>,
+    command: Value,
+) -> Result<(), String> {
+    let socket = {
+        let guard = active.session.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().and_then(|s| s.ipc_socket.clone())
+    };
+
+    let Some(sock) = socket else {
+        return Err("No active mpv IPC session.".to_string());
+    };
+
+    mpv_ipc_command(&sock, command).map(|_| ())
+}
+
 #[tauri::command]
 pub fn stop_external_player(active: tauri::State<'_, ActivePlayer>) -> Result<(), String> {
-    let guard = active.stop_flag.lock().map_err(|e| e.to_string())?;
-    if let Some(flag) = guard.as_ref() {
-        flag.store(true, Ordering::SeqCst);
+    let (flag, sock) = {
+        let guard = active.session.lock().map_err(|e| e.to_string())?;
+        (
+            guard.as_ref().map(|s| s.stop_flag.clone()),
+            guard.as_ref().and_then(|s| s.ipc_socket.clone()),
+        )
+    };
+
+    if let Some(socket) = sock {
+        let _ = mpv_ipc_command(&socket, json!(["quit"]));
+    }
+    if let Some(f) = flag {
+        f.store(true, Ordering::SeqCst);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn mpv_toggle_pause(active: tauri::State<'_, ActivePlayer>) -> Result<(), String> {
+    send_active_mpv_command(&active, json!(["cycle", "pause"]))
+}
+
+#[tauri::command]
+pub fn mpv_seek(
+    active: tauri::State<'_, ActivePlayer>,
+    seconds: f64,
+    mode: Option<String>,
+) -> Result<(), String> {
+    let seek_mode = mode.unwrap_or_else(|| "relative".to_string());
+    send_active_mpv_command(&active, json!(["seek", seconds, seek_mode]))
+}
+
+#[tauri::command]
+pub fn mpv_set_volume(active: tauri::State<'_, ActivePlayer>, volume: f64) -> Result<(), String> {
+    let clamped = volume.clamp(0.0, 150.0);
+    send_active_mpv_command(&active, json!(["set_property", "volume", clamped]))
+}
+
+#[tauri::command]
+pub fn mpv_toggle_mute(active: tauri::State<'_, ActivePlayer>) -> Result<(), String> {
+    send_active_mpv_command(&active, json!(["cycle", "mute"]))
+}
+
+#[tauri::command]
+pub fn mpv_set_audio_track(active: tauri::State<'_, ActivePlayer>, id: i64) -> Result<(), String> {
+    send_active_mpv_command(&active, json!(["set_property", "aid", id]))
+}
+
+#[tauri::command]
+pub fn mpv_set_subtitle_track(
+    active: tauri::State<'_, ActivePlayer>,
+    id: Option<i64>,
+) -> Result<(), String> {
+    match id {
+        Some(track_id) => send_active_mpv_command(&active, json!(["set_property", "sid", track_id])),
+        None => send_active_mpv_command(&active, json!(["set_property", "sid", "no"])),
+    }
 }
 
 fn compute_saved_position(current_time: f64, duration: f64) -> (i64, i64, bool) {
@@ -191,44 +337,84 @@ fn persist_progress(
 }
 
 #[cfg(unix)]
-fn mpv_ipc_query_f64(socket_path: &Path, property: &str) -> Option<f64> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
+fn parse_tracks(val: &Value) -> (Vec<MediaTrack>, Vec<MediaTrack>, Option<i64>, Option<i64>) {
+    let mut audio = Vec::new();
+    let mut subs = Vec::new();
+    let mut current_aid = None;
+    let mut current_sid = None;
 
-    let mut stream = UnixStream::connect(socket_path).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(id) = item.get("id").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let selected = item
+                .get("selected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let lang = item
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
 
-    let payload = format!("{{\"command\":[\"get_property\",\"{property}\"],\"request_id\":1}}\n");
-    stream.write_all(payload.as_bytes()).ok()?;
+            let label = match (title, lang.as_deref()) {
+                (Some(t), Some(l)) => format!("{t} ({})", l.to_uppercase()),
+                (Some(t), None) => t.to_string(),
+                (None, Some(l)) => format!("Track {id} ({})", l.to_uppercase()),
+                (None, None) => format!("Track {id}"),
+            };
 
-    let mut reader = BufReader::new(stream);
-    for _ in 0..8 {
-        let mut line = String::new();
-        if reader.read_line(&mut line).ok()? == 0 {
-            break;
-        }
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
-            if val.get("request_id").and_then(|v| v.as_i64()) == Some(1) {
-                if val.get("error").and_then(|v| v.as_str()) == Some("success") {
-                    return val.get("data").and_then(|v| v.as_f64());
+            let track = MediaTrack {
+                id,
+                label,
+                lang,
+                selected,
+            };
+
+            match kind {
+                "audio" => {
+                    if selected {
+                        current_aid = Some(id);
+                    }
+                    audio.push(track);
                 }
-                return None;
+                "sub" => {
+                    if selected {
+                        current_sid = Some(id);
+                    }
+                    subs.push(track);
+                }
+                _ => {}
             }
         }
     }
-    None
+
+    (audio, subs, current_aid, current_sid)
 }
 
 #[cfg(unix)]
-fn mpv_ipc_quit(socket_path: &Path) {
-    use std::io::Write;
-    use std::os::unix::net::UnixStream;
-
-    if let Ok(mut stream) = UnixStream::connect(socket_path) {
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-        let _ = stream.write_all(b"{\"command\":[\"quit\"]}\n");
-    }
+fn write_pigeon_mpv_input_conf() -> Option<PathBuf> {
+    let conf_path = env::temp_dir().join(format!("pigeon-mpv-input-{}.conf", std::process::id()));
+    let content = "\
+ESC quit
+BACKSPACE quit
+SPACE cycle pause
+ENTER cycle pause
+LEFT seek -10
+RIGHT seek 10
+UP add volume 5
+DOWN add volume -5
+m cycle mute
+a cycle audio
+s cycle sub
+";
+    fs::write(&conf_path, content).ok()?;
+    Some(conf_path)
 }
 
 fn wait_for_player(
@@ -236,19 +422,27 @@ fn wait_for_player(
     req: &PlayLocalMediaRequest,
     mut child: Child,
     ipc_socket: Option<PathBuf>,
+    input_conf: Option<PathBuf>,
     stop_flag: Arc<AtomicBool>,
     player_label: String,
 ) -> Result<PlaybackResult, String> {
     let mut last_time: f64 = req.start_time.unwrap_or(0).max(0) as f64;
     let mut last_duration: f64 = 0.0;
     let mut last_saved_time: f64 = last_time;
+    let mut last_paused = false;
+    let mut last_volume: f64 = 100.0;
+    let mut last_muted = false;
+    let mut audio_tracks: Vec<MediaTrack> = Vec::new();
+    let mut subtitle_tracks: Vec<MediaTrack> = Vec::new();
+    let mut current_aid: Option<i64> = None;
+    let mut current_sid: Option<i64> = None;
+    let mut tick: u64 = 0;
 
     loop {
         if stop_flag.load(Ordering::SeqCst) {
-            #[cfg(unix)]
             if let Some(ref sock) = ipc_socket {
-                mpv_ipc_quit(sock);
-                thread::sleep(Duration::from_millis(250));
+                let _ = mpv_ipc_command(sock, json!(["quit"]));
+                thread::sleep(Duration::from_millis(200));
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -258,15 +452,59 @@ fn wait_for_player(
         match child.try_wait() {
             Ok(Some(_status)) => break,
             Ok(None) => {
+                let mut ipc_connected = false;
                 #[cfg(unix)]
                 if let Some(ref sock) = ipc_socket {
                     if sock.exists() {
-                        if let Some(pos) = mpv_ipc_query_f64(sock, "time-pos") {
-                            last_time = pos;
+                        if let Ok(Some(pos)) =
+                            mpv_ipc_command(sock, json!(["get_property", "time-pos"]))
+                        {
+                            if let Some(v) = pos.as_f64() {
+                                last_time = v;
+                                ipc_connected = true;
+                            }
                         }
-                        if let Some(dur) = mpv_ipc_query_f64(sock, "duration") {
-                            if dur > 0.0 {
-                                last_duration = dur;
+                        if let Ok(Some(dur)) =
+                            mpv_ipc_command(sock, json!(["get_property", "duration"]))
+                        {
+                            if let Some(v) = dur.as_f64() {
+                                if v > 0.0 {
+                                    last_duration = v;
+                                }
+                            }
+                        }
+                        if let Ok(Some(p)) =
+                            mpv_ipc_command(sock, json!(["get_property", "pause"]))
+                        {
+                            if let Some(b) = p.as_bool() {
+                                last_paused = b;
+                                ipc_connected = true;
+                            }
+                        }
+                        if let Ok(Some(vol)) =
+                            mpv_ipc_command(sock, json!(["get_property", "volume"]))
+                        {
+                            if let Some(v) = vol.as_f64() {
+                                last_volume = v;
+                            }
+                        }
+                        if let Ok(Some(m)) = mpv_ipc_command(sock, json!(["get_property", "mute"]))
+                        {
+                            if let Some(b) = m.as_bool() {
+                                last_muted = b;
+                            }
+                        }
+
+                        // Refresh track list periodically (on first ticks and every ~2s)
+                        if tick % 4 == 0 {
+                            if let Ok(Some(tl)) =
+                                mpv_ipc_command(sock, json!(["get_property", "track-list"]))
+                            {
+                                let parsed = parse_tracks(&tl);
+                                audio_tracks = parsed.0;
+                                subtitle_tracks = parsed.1;
+                                current_aid = parsed.2;
+                                current_sid = parsed.3;
                             }
                         }
 
@@ -278,7 +516,27 @@ fn wait_for_player(
                         }
                     }
                 }
-                thread::sleep(Duration::from_millis(1000));
+
+                let _ = app.emit(
+                    "mpv:state",
+                    PlayerStateEvent {
+                        playing: true,
+                        paused: last_paused,
+                        time_pos: last_time,
+                        duration: last_duration,
+                        volume: last_volume,
+                        muted: last_muted,
+                        audio_tracks: audio_tracks.clone(),
+                        subtitle_tracks: subtitle_tracks.clone(),
+                        current_aid,
+                        current_sid,
+                        player_used: player_label.clone(),
+                        ipc_connected,
+                    },
+                );
+
+                tick = tick.wrapping_add(1);
+                thread::sleep(Duration::from_millis(500));
             }
             Err(err) => {
                 return Err(format!("Error monitoring media player process: {err}"));
@@ -286,15 +544,35 @@ fn wait_for_player(
         }
     }
 
-    #[cfg(unix)]
     if let Some(ref sock) = ipc_socket {
-        let _ = std::fs::remove_file(sock);
+        let _ = fs::remove_file(sock);
+    }
+    if let Some(ref conf) = input_conf {
+        let _ = fs::remove_file(conf);
     }
 
     let (final_watched, final_total, completed) = compute_saved_position(last_time, last_duration);
     if final_total > 0 {
         persist_progress(app, req, final_watched, final_total);
     }
+
+    let _ = app.emit(
+        "mpv:state",
+        PlayerStateEvent {
+            playing: false,
+            paused: false,
+            time_pos: final_watched as f64,
+            duration: final_total as f64,
+            volume: last_volume,
+            muted: last_muted,
+            audio_tracks,
+            subtitle_tracks,
+            current_aid,
+            current_sid,
+            player_used: player_label.clone(),
+            ipc_connected: false,
+        },
+    );
 
     Ok(PlaybackResult {
         completed,
@@ -328,14 +606,28 @@ pub async fn play_local_media(
         "No system video player found. Install mpv (recommended for Orange Pi: `sudo apt install -y mpv`) or vlc.".to_string()
     })?;
 
+    let mut ipc_socket: Option<PathBuf> = None;
+    #[cfg(unix)]
+    if detected.kind == PlayerKind::Mpv {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        ipc_socket =
+            Some(env::temp_dir().join(format!("pigeon-mpv-{}-{ts}.sock", std::process::id())));
+    }
+
     // Signal any previously active external player to close
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
-        let mut guard = active.stop_flag.lock().map_err(|e| e.to_string())?;
+        let mut guard = active.session.lock().map_err(|e| e.to_string())?;
         if let Some(prev) = guard.as_ref() {
-            prev.store(true, Ordering::SeqCst);
+            prev.stop_flag.store(true, Ordering::SeqCst);
         }
-        *guard = Some(stop_flag.clone());
+        *guard = Some(ActiveSession {
+            stop_flag: stop_flag.clone(),
+            ipc_socket: ipc_socket.clone(),
+        });
     }
 
     let extra_args: Vec<String> = config
@@ -352,14 +644,17 @@ pub async fn play_local_media(
             .stderr(Stdio::null());
 
         let start_sec = request.start_time.unwrap_or(0).max(0);
-        let mut ipc_socket: Option<PathBuf> = None;
+        let mut input_conf: Option<PathBuf> = None;
 
         match detected.kind {
             PlayerKind::Mpv => {
                 cmd.arg("--fs")
+                    .arg("--no-border")
+                    .arg("--no-osc")
                     .arg("--keep-open=no")
                     .arg("--save-position-on-quit=no")
-                    .arg("--hwdec=auto-safe");
+                    .arg("--hwdec=auto-safe")
+                    .arg("--osd-duration=1800");
 
                 if let Some(ref title) = request.title {
                     if !title.trim().is_empty() {
@@ -371,16 +666,16 @@ pub async fn play_local_media(
                     cmd.arg(format!("--start={start_sec}"));
                 }
 
+                if let Some(ref sock) = ipc_socket {
+                    cmd.arg(format!("--input-ipc-server={}", sock.display()));
+                }
+
                 #[cfg(unix)]
                 {
-                    let ts = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let sock = env::temp_dir()
-                        .join(format!("pigeon-mpv-{}-{ts}.sock", std::process::id()));
-                    cmd.arg(format!("--input-ipc-server={}", sock.display()));
-                    ipc_socket = Some(sock);
+                    if let Some(conf) = write_pigeon_mpv_input_conf() {
+                        cmd.arg(format!("--input-conf={}", conf.display()));
+                        input_conf = Some(conf);
+                    }
                 }
 
                 for arg in &extra_args {
@@ -429,6 +724,7 @@ pub async fn play_local_media(
             &request,
             child,
             ipc_socket,
+            input_conf,
             stop_flag,
             detected.kind_label().to_string(),
         )
@@ -436,7 +732,7 @@ pub async fn play_local_media(
     .await
     .map_err(|e| format!("Player task failed: {e}"))?;
 
-    if let Ok(mut guard) = active.stop_flag.lock() {
+    if let Ok(mut guard) = active.session.lock() {
         *guard = None;
     }
 

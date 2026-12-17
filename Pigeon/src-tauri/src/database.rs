@@ -77,8 +77,23 @@ pub struct AppConfig {
     pub radarr_api_key: String,
     pub sonarr_url: String,
     pub sonarr_api_key: String,
+    #[serde(default = "default_qbittorrent_url")]
+    pub qbittorrent_url: String,
+    #[serde(default = "default_qbittorrent_username")]
+    pub qbittorrent_username: String,
+    #[serde(default)]
+    pub qbittorrent_password: String,
     pub player_command: String,
     pub player_extra_args: String,
+}
+
+fn default_qbittorrent_url() -> String {
+    std::env::var("PIGEON_QBITTORRENT_URL")
+        .unwrap_or_else(|_| "http://localhost:8080".to_string())
+}
+
+fn default_qbittorrent_username() -> String {
+    std::env::var("PIGEON_QBITTORRENT_USER").unwrap_or_else(|_| "admin".to_string())
 }
 
 impl Default for AppConfig {
@@ -91,6 +106,9 @@ impl Default for AppConfig {
             sonarr_url: std::env::var("PIGEON_SONARR_URL")
                 .unwrap_or_else(|_| "http://localhost:8989".to_string()),
             sonarr_api_key: std::env::var("PIGEON_SONARR_API_KEY").unwrap_or_default(),
+            qbittorrent_url: default_qbittorrent_url(),
+            qbittorrent_username: default_qbittorrent_username(),
+            qbittorrent_password: std::env::var("PIGEON_QBITTORRENT_PASS").unwrap_or_default(),
             player_command: std::env::var("PIGEON_PLAYER")
                 .unwrap_or_else(|_| "auto".to_string()),
             player_extra_args: std::env::var("PIGEON_PLAYER_ARGS").unwrap_or_default(),
@@ -153,6 +171,9 @@ pub fn load_app_config(conn: &Connection) -> Result<AppConfig, String> {
             "radarr_api_key" => config.radarr_api_key = value,
             "sonarr_url" => config.sonarr_url = value,
             "sonarr_api_key" => config.sonarr_api_key = value,
+            "qbittorrent_url" => config.qbittorrent_url = value,
+            "qbittorrent_username" => config.qbittorrent_username = value,
+            "qbittorrent_password" => config.qbittorrent_password = value,
             "player_command" => config.player_command = value,
             "player_extra_args" => config.player_extra_args = value,
             _ => {}
@@ -177,6 +198,13 @@ pub fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) -> Res
         radarr_api_key: config.radarr_api_key.trim().to_string(),
         sonarr_url: config.sonarr_url.trim().trim_end_matches('/').to_string(),
         sonarr_api_key: config.sonarr_api_key.trim().to_string(),
+        qbittorrent_url: config
+            .qbittorrent_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string(),
+        qbittorrent_username: config.qbittorrent_username.trim().to_string(),
+        qbittorrent_password: config.qbittorrent_password,
         player_command: if config.player_command.trim().is_empty() {
             "auto".to_string()
         } else {
@@ -191,6 +219,9 @@ pub fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) -> Res
         ("radarr_api_key", normalized.radarr_api_key.as_str()),
         ("sonarr_url", normalized.sonarr_url.as_str()),
         ("sonarr_api_key", normalized.sonarr_api_key.as_str()),
+        ("qbittorrent_url", normalized.qbittorrent_url.as_str()),
+        ("qbittorrent_username", normalized.qbittorrent_username.as_str()),
+        ("qbittorrent_password", normalized.qbittorrent_password.as_str()),
         ("player_command", normalized.player_command.as_str()),
         ("player_extra_args", normalized.player_extra_args.as_str()),
     ];

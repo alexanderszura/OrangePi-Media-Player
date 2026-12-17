@@ -225,6 +225,39 @@ export default function Settings() {
               placeholder="From Sonarr -> Settings -> General"
             />
           </div>
+
+          <div className="settings-field settings-field--full">
+            <label htmlFor="qbit-url">qBittorrent URL (live download % &amp; speed)</label>
+            <input
+              id="qbit-url"
+              type="text"
+              value={config.qbittorrent_url}
+              onChange={(e) => updateField("qbittorrent_url", e.target.value)}
+              placeholder="http://localhost:8080"
+            />
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="qbit-user">qBittorrent Username</label>
+            <input
+              id="qbit-user"
+              type="text"
+              value={config.qbittorrent_username}
+              onChange={(e) => updateField("qbittorrent_username", e.target.value)}
+              placeholder="admin"
+            />
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="qbit-pass">qBittorrent Password</label>
+            <input
+              id="qbit-pass"
+              type="password"
+              value={config.qbittorrent_password}
+              onChange={(e) => updateField("qbittorrent_password", e.target.value)}
+              placeholder="Your qBittorrent WebUI password"
+            />
+          </div>
         </div>
 
         <div className="settings-actions">
@@ -317,6 +350,20 @@ export default function Settings() {
                 </span>
               </div>
               <span className="settings-status-item__msg">{status.sonarr.message}</span>
+            </div>
+
+            <div className="settings-status-item">
+              <div className="settings-status-item__title">
+                <span>qBittorrent (Live %)</span>
+                <span
+                  className={`settings-pill ${
+                    status.qbittorrent.reachable ? "settings-pill--ok" : "settings-pill--warn"
+                  }`}
+                >
+                  {status.qbittorrent.reachable ? "Live" : "Optional"}
+                </span>
+              </div>
+              <span className="settings-status-item__msg">{status.qbittorrent.message}</span>
             </div>
           </div>
         </section>
