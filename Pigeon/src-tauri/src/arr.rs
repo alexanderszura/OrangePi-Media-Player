@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv",
@@ -287,14 +288,58 @@ fn form_encode_component(input: &str) -> String {
     out
 }
 
-async fn qbittorrent_login_cookie(client: &Client, config: &AppConfig) -> Result<Option<String>, String> {
+#[derive(Default)]
+struct QbAuthCache {
+    cookie: Option<String>,
+    /// Keyed by (url, username, password) so changing settings invalidates cache immediately
+    creds_key: Option<(String, String, String)>,
+    /// Backoff timestamp after an auth failure so Pigeon never triggers qBittorrent's IP ban
+    failed_until: Option<Instant>,
+}
+
+static QB_AUTH_CACHE: std::sync::OnceLock<Mutex<QbAuthCache>> = std::sync::OnceLock::new();
+
+fn qb_cache() -> &'static Mutex<QbAuthCache> {
+    QB_AUTH_CACHE.get_or_init(|| Mutex::new(QbAuthCache::default()))
+}
+
+async fn qbittorrent_login_cookie(
+    client: &Client,
+    config: &AppConfig,
+    force_refresh: bool,
+) -> Result<Option<String>, String> {
     let base = config.qbittorrent_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("qBittorrent URL is not set".to_string());
     }
 
-    if config.qbittorrent_username.trim().is_empty() && config.qbittorrent_password.is_empty() {
+    // Never attempt login with an empty password (prevents qBittorrent failed-auth IP bans)
+    if config.qbittorrent_password.is_empty() {
         return Ok(None);
+    }
+
+    let creds_key = (
+        base.to_string(),
+        config.qbittorrent_username.trim().to_string(),
+        config.qbittorrent_password.clone(),
+    );
+
+    if !force_refresh {
+        if let Ok(cache) = qb_cache().lock() {
+            if cache.creds_key.as_ref() == Some(&creds_key) {
+                if let Some(ref sid) = cache.cookie {
+                    return Ok(Some(sid.clone()));
+                }
+                if let Some(until) = cache.failed_until {
+                    if Instant::now() < until {
+                        return Err(
+                            "qBittorrent login failed recently (retrying shortly; check password in Settings)"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     let body = format!(
@@ -306,16 +351,14 @@ async fn qbittorrent_login_cookie(client: &Client, config: &AppConfig) -> Result
     let resp = client
         .post(format!("{base}/api/v2/auth/login"))
         .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", base)
         .header("Referer", base)
         .body(body)
         .send()
         .await
         .map_err(|e| format!("Unreachable: {e}"))?;
 
-    if !resp.status().is_success() {
-        return Err(format!("Login failed (HTTP {})", resp.status()));
-    }
-
+    let status = resp.status();
     let sid = resp
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
@@ -326,8 +369,24 @@ async fn qbittorrent_login_cookie(client: &Client, config: &AppConfig) -> Result
         .map(|s| s.trim().to_string());
 
     let text = resp.text().await.unwrap_or_default();
-    if text.trim().eq_ignore_ascii_case("Fails.") {
-        return Err("Invalid qBittorrent username or password".to_string());
+    if !status.is_success() || text.trim().eq_ignore_ascii_case("Fails.") {
+        if let Ok(mut cache) = qb_cache().lock() {
+            cache.creds_key = Some(creds_key);
+            cache.cookie = None;
+            cache.failed_until = Some(Instant::now() + Duration::from_secs(60));
+        }
+        let detail = if text.trim().is_empty() {
+            format!("HTTP {status}")
+        } else {
+            text.trim().to_string()
+        };
+        return Err(format!("qBittorrent auth failed: {detail}"));
+    }
+
+    if let Ok(mut cache) = qb_cache().lock() {
+        cache.creds_key = Some(creds_key);
+        cache.cookie = sid.clone();
+        cache.failed_until = None;
     }
 
     Ok(sid)
@@ -339,9 +398,9 @@ async fn fetch_qbittorrent_map(client: &Client, config: &AppConfig) -> HashMap<S
         return HashMap::new();
     }
 
-    let cookie = match qbittorrent_login_cookie(client, config).await {
+    let cookie = match qbittorrent_login_cookie(client, config, false).await {
         Ok(c) => c,
-        Err(_) => None,
+        Err(_) => return HashMap::new(),
     };
 
     let mut req = client.get(format!("{base}/api/v2/torrents/info"));
@@ -349,9 +408,24 @@ async fn fetch_qbittorrent_map(client: &Client, config: &AppConfig) -> HashMap<S
         req = req.header("Cookie", sid);
     }
 
-    let Ok(resp) = req.send().await else {
+    let Ok(mut resp) = req.send().await else {
         return HashMap::new();
     };
+
+    // If cached cookie expired (403) and we have a password, re-login once
+    if resp.status().as_u16() == 403 && !config.qbittorrent_password.is_empty() {
+        if let Ok(Some(fresh_sid)) = qbittorrent_login_cookie(client, config, true).await {
+            if let Ok(retry_resp) = client
+                .get(format!("{base}/api/v2/torrents/info"))
+                .header("Cookie", &fresh_sid)
+                .send()
+                .await
+            {
+                resp = retry_resp;
+            }
+        }
+    }
+
     if !resp.status().is_success() {
         return HashMap::new();
     }
@@ -377,7 +451,7 @@ async fn check_qbittorrent_service(client: &Client, config: &AppConfig) -> Servi
         };
     }
 
-    let cookie = match qbittorrent_login_cookie(client, config).await {
+    let cookie = match qbittorrent_login_cookie(client, config, true).await {
         Ok(c) => c,
         Err(msg) => {
             return ServiceHealth {
