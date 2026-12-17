@@ -184,13 +184,13 @@ pub fn load_app_config(conn: &Connection) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-pub fn get_app_config(db: tauri::State<'_, Database>) -> Result<AppConfig, String> {
+pub async fn get_app_config(db: tauri::State<'_, Database>) -> Result<AppConfig, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     load_app_config(&conn)
 }
 
 #[tauri::command]
-pub fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) -> Result<AppConfig, String> {
+pub async fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) -> Result<AppConfig, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let normalized = AppConfig {
         media_dir: config.media_dir.trim().to_string(),
@@ -487,7 +487,7 @@ pub struct MediaIdentifier {
 }
 
 #[tauri::command]
-pub fn get_latest_tv(
+pub async fn get_latest_tv(
     db: tauri::State<'_, Database>,
     media_id: i64,
 ) -> Result<Option<MediaIdentifier>, String> {
@@ -521,7 +521,7 @@ pub fn get_latest_tv(
 }
 
 #[tauri::command]
-pub fn get_multi_watch(
+pub async fn get_multi_watch(
     db: tauri::State<'_, Database>,
     media_ids: Vec<MediaIdentifier>,
 ) -> Result<Vec<WatchProgress>, String> {
@@ -593,7 +593,7 @@ pub fn get_multi_watch(
 }
 
 #[tauri::command]
-pub fn get_latest_unfinished(
+pub async fn get_latest_unfinished(
     db: tauri::State<'_, Database>,
     limit: i64,
 ) -> Result<Vec<WatchProgress>, String> {
@@ -645,7 +645,7 @@ pub fn get_latest_unfinished(
 }
 
 #[tauri::command]
-pub fn get_latest_watched(
+pub async fn get_latest_watched(
     db: tauri::State<'_, Database>,
     limit: i64,
 ) -> Result<Vec<WatchProgress>, String> {
@@ -696,7 +696,7 @@ pub fn get_latest_watched(
 }
 
 #[tauri::command]
-pub fn get_watched_tv_season(
+pub async fn get_watched_tv_season(
     db: tauri::State<'_, Database>,
     media_id: i64,
     season: i64,

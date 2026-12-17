@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { mediaImagePath } from "../api";
 import { MediaDetails, SeasonEpisode } from "../responses";
 import "./episodeCard.css";
@@ -23,10 +24,13 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
       ? 0
       : Math.min(100, Math.max(0, (progress.time_watched / progress.total_time) * 100));
 
-  const fullDetails: MediaDetails = {
+  const fullDetails: MediaDetails = useMemo(
+    () => ({
       ...details,
       episode: episode,
-  };
+    }),
+    [details, episode]
+  );
 
   return (
     <div
@@ -41,7 +45,7 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
         <span className="episode-number">{episode.episode_number}</span>
 
         <div className="episode-thumb">
-            <img src={imageUrl} alt={episode.name} />
+            <img src={imageUrl} alt={episode.name} loading="lazy" decoding="async" />
             {progress && (
                 <div className="episode-progress" role="progressbar" aria-valuenow={Math.round(percentageWatched)} aria-valuemin={0} aria-valuemax={100} aria-label={`Watch progress: ${Math.round(percentageWatched)}%`}>
                     <div className="episode-progress-fill" style={{ width: `${percentageWatched}%` }} />
@@ -82,6 +86,7 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
             <PlayButton
                 type="tv"
                 details={fullDetails}
+                watchProgress={progress ?? null}
                 availability={availability}
                 onStatusRefresh={onStatusRefresh}
             />

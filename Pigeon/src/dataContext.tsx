@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export type MediaIdentifier = {
@@ -92,7 +92,7 @@ export function DataProvider({
         }
     }, []);
 
-    const setWatched = async (
+    const setWatched = useCallback(async (
         media: MediaIdentifier,
         timeWatched: number,
         totalTime: number,
@@ -158,17 +158,9 @@ export function DataProvider({
                 backdropPath: metadata?.backdrop_path,
             });
         }
-    };
+    }, []);
 
-    const getWatched = async (
-        media: MediaIdentifier
-    ): Promise<WatchProgress | null> => {
-        const data = await getMultiWatched([media]);
-        if (data.length === 0) return null;
-        return data[0];
-    };
-
-    const getMultiWatched = async (
+    const getMultiWatched = useCallback(async (
         media: MediaIdentifier[]
     ): Promise<WatchProgress[]> => {
         if (isWeb) {
@@ -181,9 +173,17 @@ export function DataProvider({
         return await invoke<WatchProgress[]>("get_multi_watch", {
             mediaIds: media,
         });
-    };
+    }, []);
 
-    const getSeasonWatched = async (
+    const getWatched = useCallback(async (
+        media: MediaIdentifier
+    ): Promise<WatchProgress | null> => {
+        const data = await getMultiWatched([media]);
+        if (data.length === 0) return null;
+        return data[0];
+    }, [getMultiWatched]);
+
+    const getSeasonWatched = useCallback(async (
         id: number,
         season: number
     ): Promise<WatchProgress[]> => {
@@ -198,9 +198,9 @@ export function DataProvider({
             mediaId: id,
             season: season,
         });
-    };
+    }, []);
 
-    const getLatestTV = async (
+    const getLatestTV = useCallback(async (
         id: number
     ): Promise<MediaIdentifier | null> => {
         if (isWeb) {
@@ -226,9 +226,9 @@ export function DataProvider({
         return await invoke<MediaIdentifier | null>("get_latest_tv", {
             mediaId: id,
         });
-    };
+    }, []);
 
-    const getLatestUnfinished = async (
+    const getLatestUnfinished = useCallback(async (
         limit: number
     ): Promise<WatchProgress[]> => {
         if (isWeb) {
@@ -242,9 +242,9 @@ export function DataProvider({
         return await invoke<WatchProgress[]>("get_latest_unfinished", {
             limit,
         });
-    };
+    }, []);
 
-    const getLatestWatched = async (
+    const getLatestWatched = useCallback(async (
         limit: number
     ): Promise<WatchProgress[]> => {
         if (isWeb) {
@@ -257,20 +257,31 @@ export function DataProvider({
         return await invoke<WatchProgress[]>("get_latest_watched", {
             limit,
         });
-    };
+    }, []);
+
+    const contextValue = useMemo(
+        () => ({
+            setWatched,
+            getWatched,
+            getMultiWatched,
+            getSeasonWatched,
+            getLatestTV,
+            getLatestUnfinished,
+            getLatestWatched,
+        }),
+        [
+            setWatched,
+            getWatched,
+            getMultiWatched,
+            getSeasonWatched,
+            getLatestTV,
+            getLatestUnfinished,
+            getLatestWatched,
+        ]
+    );
 
     return (
-        <DataContext.Provider
-            value={{
-                setWatched,
-                getWatched,
-                getMultiWatched,
-                getSeasonWatched,
-                getLatestTV,
-                getLatestUnfinished,
-                getLatestWatched,
-            }}
-        >
+        <DataContext.Provider value={contextValue}>
             {children}
         </DataContext.Provider>
     );

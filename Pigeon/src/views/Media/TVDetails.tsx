@@ -19,7 +19,14 @@ export default function TVDetails() {
     const { getLatestTV, getSeasonWatched } = useDataProvider();
 
     const [season, setSeason] = useState<SeasonDetails | null>(null);
-    const [seasonNumber, setSeasonNumber] = useState(1);
+    const [seasonError, setSeasonError] = useState<string | null>(null);
+    const [seasonNumber, setSeasonNumber] = useState<number>(() => {
+        return (
+            titleInfo.seasons?.find((s) => s.season_number > 0)?.season_number ??
+            titleInfo.seasons?.[0]?.season_number ??
+            1
+        );
+    });
     const [episodeProgressMap, setEpisodeProgressMap] = useState<Map<number, WatchProgress>>(new Map());
     const [episodeAvailabilityMap, setEpisodeAvailabilityMap] = useState<Map<number, MediaAvailability>>(new Map());
     const [latest, setLatest] = useState<MediaIdentifier | null>(null);
@@ -27,21 +34,25 @@ export default function TVDetails() {
     const [seasonDownloadNotice, setSeasonDownloadNotice] = useState<string | null>(null);
 
     useEffect(() => {
+        let cancelled = false;
         const loadLatest = async () => {
-            const latestTv = await getLatestTV(titleInfo.id);
-            setLatest(latestTv);
-            if (latestTv?.season != null) {
-                setSeasonNumber(latestTv.season);
-            } else {
-                const firstSeason = titleInfo.seasons?.find((s) => s.season_number > 0)?.season_number
-                    ?? titleInfo.seasons?.[0]?.season_number
-                    ?? 1;
-                setSeasonNumber(firstSeason);
+            try {
+                const latestTv = await getLatestTV(titleInfo.id);
+                if (cancelled) return;
+                setLatest(latestTv);
+                if (latestTv?.season != null) {
+                    setSeasonNumber(latestTv.season);
+                }
+            } catch {
+                // Keep default season
             }
         };
 
         void loadLatest();
-    }, [titleInfo.id, titleInfo.seasons, getLatestTV]);
+        return () => {
+            cancelled = true;
+        };
+    }, [titleInfo.id, getLatestTV]);
 
     const refreshSeasonAvailability = useCallback(async () => {
         try {
@@ -55,23 +66,39 @@ export default function TVDetails() {
     }, [titleInfo.id, titleInfo.title, seasonNumber]);
 
     useEffect(() => {
+        let cancelled = false;
         const load = async () => {
-            const [seasonData, progress] = await Promise.all([
-                fetchSeasonInfo(titleInfo.id, seasonNumber),
-                getSeasonWatched(titleInfo.id, seasonNumber),
-            ]);
+            setSeasonError(null);
+            try {
+                const [seasonData, progress] = await Promise.all([
+                    fetchSeasonInfo(titleInfo.id, seasonNumber),
+                    getSeasonWatched(titleInfo.id, seasonNumber),
+                ]);
+                if (cancelled) return;
 
-            setSeason(seasonData);
-            setEpisodeProgressMap(new Map(
-                progress
-                    .filter((item) => item.episode != null)
-                    .map((item) => [item.episode as number, item])
-            ));
-            await refreshSeasonAvailability();
+                setSeason(seasonData);
+                setEpisodeProgressMap(new Map(
+                    progress
+                        .filter((item) => item.episode != null)
+                        .map((item) => [item.episode as number, item])
+                ));
+            } catch (err) {
+                if (!cancelled) {
+                    setSeasonError(`Failed to load season episodes: ${String(err)}`);
+                }
+                return;
+            }
+
+            if (!cancelled) {
+                void refreshSeasonAvailability();
+            }
         };
 
         setSeasonDownloadNotice(null);
         void load();
+        return () => {
+            cancelled = true;
+        };
     }, [titleInfo.id, seasonNumber, getSeasonWatched, refreshSeasonAvailability]);
 
     // Poll while any episode in this season is actively downloading or monitored
@@ -105,7 +132,8 @@ export default function TVDetails() {
     const image = mediaImagePath(titleInfo.poster_path ?? titleInfo.backdrop_path);
 
     return (
-        <div className="detail-view">
+        <div className="detail-page">
+            <div className="detail-view">
             <button
                 className="back-button icon-button"
                 onClick={() => navigate(-1)}
@@ -190,7 +218,9 @@ export default function TVDetails() {
                 <p className="detail-overview">{season?.overview}</p>
 
                 <div className="episodes-container">
-                    {season == null ? (
+                    {seasonError ? (
+                        <div className="loading-screen">{seasonError}</div>
+                    ) : season == null ? (
                         <div className="loading-screen">
                             <span className="loading-spinner" />
                             Loading episodes...
@@ -209,6 +239,7 @@ export default function TVDetails() {
                     )}
                 </div>
             </div>
+        </div>
         </div>
     );
 }

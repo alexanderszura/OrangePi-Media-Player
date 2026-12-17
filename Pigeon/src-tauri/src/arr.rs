@@ -764,18 +764,14 @@ fn matches_episode_code(haystack_lower: &str, season: i64, episode: i64) -> bool
     })
 }
 
-fn find_local_episode_file(
-    media_dir: &str,
+fn match_local_episode_in_files(
+    base: &Path,
+    files: &[PathBuf],
     tmdb_id: i64,
     season: i64,
     episode: i64,
     title: Option<&str>,
 ) -> Option<String> {
-    let base = Path::new(media_dir);
-    let tv_dir = base.join("tv");
-    let mut files = Vec::new();
-    collect_video_files(&tv_dir, 4, &mut files);
-
     let tmdb_marker = format!("tmdb-{tmdb_id}");
     let normalized_title = title.map(normalize_text).unwrap_or_default();
     let tokens: Vec<&str> = normalized_title
@@ -783,9 +779,9 @@ fn find_local_episode_file(
         .filter(|t| t.len() >= 2)
         .collect();
 
-    let mut best: Option<(u64, PathBuf)> = None;
+    let mut best: Option<(u64, &PathBuf)> = None;
     for file in files {
-        let rel = file.strip_prefix(base).unwrap_or(&file);
+        let rel = file.strip_prefix(base).unwrap_or(file);
         let rel_lower = rel.to_string_lossy().to_ascii_lowercase();
         if !matches_episode_code(&rel_lower, season, episode) {
             continue;
@@ -798,7 +794,7 @@ fn find_local_episode_file(
             continue;
         }
 
-        let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        let size = fs::metadata(file).map(|m| m.len()).unwrap_or(0);
         match &best {
             Some((best_size, _)) if *best_size >= size => {}
             _ => best = Some((size, file)),
@@ -806,6 +802,20 @@ fn find_local_episode_file(
     }
 
     best.map(|(_, path)| path.to_string_lossy().to_string())
+}
+
+fn find_local_episode_file(
+    media_dir: &str,
+    tmdb_id: i64,
+    season: i64,
+    episode: i64,
+    title: Option<&str>,
+) -> Option<String> {
+    let base = Path::new(media_dir);
+    let tv_dir = base.join("tv");
+    let mut files = Vec::new();
+    collect_video_files(&tv_dir, 4, &mut files);
+    match_local_episode_in_files(base, &files, tmdb_id, season, episode, title)
 }
 
 fn compute_queue_progress(size: Option<f64>, sizeleft: Option<f64>) -> Option<f64> {
@@ -1203,6 +1213,10 @@ async fn find_sonarr_series_by_tmdb(
         .await
         .ok()?;
 
+    if all_series.is_empty() {
+        return None;
+    }
+
     if let Some(found) = all_series.iter().find(|s| s.tmdb_id == Some(tmdb_id)) {
         return Some(SonarrSeries {
             id: found.id,
@@ -1215,6 +1229,11 @@ async fn find_sonarr_series_by_tmdb(
             statistics: None,
             images: None,
         });
+    }
+
+    // Only hit remote SkyHook lookup if any local Sonarr series lacks a tmdbId
+    if !all_series.iter().any(|s| s.tmdb_id.is_none()) {
+        return None;
     }
 
     // Fallback: lookup tvdbId via Sonarr lookup endpoint
@@ -1381,7 +1400,7 @@ pub async fn get_tv_season_status(
         }
     }
 
-    // Supplement with local folder scan for episodes not reported by Sonarr
+    // Supplement with local folder scan (walk tv/ once instead of per-episode)
     let base = Path::new(&config.media_dir);
     let tv_dir = base.join("tv");
     let mut local_files = Vec::new();
@@ -1395,8 +1414,9 @@ pub async fn get_tv_season_status(
             {
                 continue;
             }
-            if let Some(path) = find_local_episode_file(
-                &config.media_dir,
+            if let Some(path) = match_local_episode_in_files(
+                base,
+                &local_files,
                 tmdb_id,
                 season_number,
                 ep_num,

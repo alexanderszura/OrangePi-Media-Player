@@ -18,6 +18,7 @@ interface PlayButtonProps {
   type: "tv" | "movie";
   details: MediaDetails;
   availability?: MediaAvailability | null;
+  watchProgress?: WatchProgress | null;
   onStatusRefresh?: () => void;
   showLabel?: boolean;
 }
@@ -26,12 +27,14 @@ export function PlayButton({
   type,
   details,
   availability: externalAvailability,
+  watchProgress: externalWatchProgress,
   onStatusRefresh,
   showLabel = false,
 }: PlayButtonProps) {
   const navigate = useNavigate();
   const [isChoiceOpen, setIsChoiceOpen] = useState(false);
-  const [watchProgress, setWatchProgress] = useState<WatchProgress | null>(null);
+  const [internalWatchProgress, setInternalWatchProgress] =
+    useState<WatchProgress | null>(null);
   const [internalAvailability, setInternalAvailability] =
     useState<MediaAvailability | null>(null);
   const [requesting, setRequesting] = useState(false);
@@ -40,6 +43,13 @@ export function PlayButton({
 
   const { getWatched } = useDataProvider();
   const episodeData = details?.episode;
+  const seasonNum = episodeData?.season_number ?? null;
+  const episodeNum = episodeData?.episode_number ?? null;
+
+  const watchProgress =
+    externalWatchProgress !== undefined
+      ? externalWatchProgress
+      : internalWatchProgress;
 
   const availability =
     externalAvailability !== undefined ? externalAvailability : internalAvailability;
@@ -54,11 +64,11 @@ export function PlayButton({
       const status =
         type === "movie"
           ? await getMovieMediaStatus(details.id, details.title, details.release_date)
-          : episodeData
+          : seasonNum != null && episodeNum != null
             ? await getEpisodeMediaStatus(
                 details.id,
-                episodeData.season_number,
-                episodeData.episode_number,
+                seasonNum,
+                episodeNum,
                 details.title
               )
             : null;
@@ -77,25 +87,41 @@ export function PlayButton({
     details.id,
     details.title,
     details.release_date,
-    episodeData,
+    seasonNum,
+    episodeNum,
   ]);
 
   useEffect(() => {
+    let cancelled = false;
     const load = async () => {
-      setWatchProgress(
-        await getWatched({
+      if (externalWatchProgress === undefined) {
+        const progress = await getWatched({
           id: details.id,
-          season: episodeData?.season_number ?? null,
-          episode: episodeData?.episode_number ?? null,
-        })
-      );
-      if (externalAvailability === undefined) {
+          season: seasonNum,
+          episode: episodeNum,
+        });
+        if (!cancelled) {
+          setInternalWatchProgress(progress);
+        }
+      }
+      if (externalAvailability === undefined && !cancelled) {
         await refreshLocalAvailability();
       }
     };
 
     void load();
-  }, [details, episodeData, externalAvailability, getWatched, refreshLocalAvailability]);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    details.id,
+    seasonNum,
+    episodeNum,
+    externalWatchProgress,
+    externalAvailability,
+    getWatched,
+    refreshLocalAvailability,
+  ]);
 
   // Poll every 2s while searching or downloading so transitions feel instant
   useEffect(() => {
