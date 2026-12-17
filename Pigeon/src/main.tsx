@@ -8,6 +8,8 @@ import MovieDetails from "./views/Media/MovieDetails";
 import { fetchSeasonInfo, fetchTitleInfo } from "./api";
 import EpisodeDetails from "./views/Media/EpisodeDetails";
 import Play from "./views/Media/Play";
+import Settings from "./views/Settings";
+import Downloads from "./views/Downloads";
 import { useSpatialNavigation } from "./spatialNavigation";
 import "./styles/theme.css";
 import "./styles/layout.css";
@@ -25,6 +27,8 @@ const router = createBrowserRouter([
     errorElement: <NotFound />,
     children: [
       { index: true, element: <Search /> },
+      { path: "downloads", element: <Downloads /> },
+      { path: "settings", element: <Settings /> },
       { path: "play/tv/:id/:season/:episode", element: <Play type="tv" /> },
       { path: "play/movie/:id", element: <Play type="movie" /> },
       {

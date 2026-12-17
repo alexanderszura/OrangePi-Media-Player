@@ -1,0 +1,114 @@
+# OrangePi-Media-Player (Pigeon) — Setup Guide
+
+This guide walks through setting up the media stack (**qBittorrent**, **Prowlarr**, **Radarr**, **Sonarr**) and native **`mpv`** playback on an **Orange Pi 4 Pro (`arm64`)** or any Debian/Ubuntu Linux machine (`amd64`).
+
+---
+
+## 1. Run the Automated Setup Script
+
+From the root of this repository:
+
+```bash
+chmod +x setup.sh
+./setup.sh
+```
+
+### What `setup.sh` installs & configures automatically
+- Installs **`mpv`**, `curl`, `ca-certificates`, `python3`, `sqlite3`.
+- Installs **Docker Engine** and the **Docker Compose plugin** (auto-detects Debian/Ubuntu and `arm64`/`amd64`), enables `docker.service`, and adds your user to the `docker` group.
+- Creates `./media-stack/` with `.env`, `vpn.env`, `config/`, and a unified `downloads/` folder (`torrents/` + `media/{movies,tv}`) so Radarr/Sonarr hardlink completed downloads with **0 extra disk writes** (important for SD/eMMC storage on Orange Pi).
+- Pre-configures qBittorrent's save paths to `/data/torrents/` and `/data/torrents/incomplete/`.
+- Starts **qBittorrent (`:8080`)**, **Prowlarr (`:9696`)**, **Radarr (`:7878`)**, and **Sonarr (`:8989`)**.
+- Automatically configures via API:
+  - Radarr root folder (`/data/media/movies`), hardlinks, and `skipFreeSpaceCheckWhenImporting`
+  - Radarr **`HD - 720p/1080p`** profile (disables `Remux-1080p` and blocks `CAM`/`TS`/`TC`/`Screener` tags via a `-10000` Custom Format)
+  - Sonarr root folder (`/data/media/tv`), hardlinks, and `skipFreeSpaceCheckWhenImporting`
+  - Prowlarr **Full Sync** connections to both Radarr (`http://radarr:7878`) and Sonarr (`http://sonarr:8989`)
+  - Seeds Pigeon's local SQLite settings (`~/.local/share/com.pigeon/pigeon.db`) with your media path and Radarr/Sonarr API keys
+
+### Useful `setup.sh` options
+```bash
+# Put media & downloads on an external USB/NVMe drive on your Orange Pi:
+./setup.sh --data-dir /mnt/media
+
+# Re-run to auto-wire qBittorrent into Radarr, Sonarr, and Pigeon after setting your qBittorrent password/API key:
+./setup.sh --skip-apt --qbit-pass "YOUR_QBIT_PASSWORD" --qbit-key "qbt_YOUR_API_KEY"
+```
+
+---
+
+## 2. Manual Steps You Need to Complete
+
+The script handles everything that doesn't require your personal credentials or indexer choices. Complete these 4 quick steps in your browser:
+
+### Step 1 — Set Your qBittorrent Password & API Key (`http://localhost:8080`)
+1. Open **http://localhost:8080** and sign in with `admin` and the temporary password printed at the end of `./setup.sh` (or run `docker compose -f media-stack/compose.yaml logs qbittorrent`).
+2. Go to **Tools → Options (gear icon) → Web UI**:
+   - Set a **permanent password** and click **Save**.
+   - Generate an **API Key** (starts with `qbt_...`) under Web UI authentication/API settings so Pigeon can show live 2-second download progress, `MB/s` speed, and stop seeding when you delete a movie.
+
+### Step 2 — Connect qBittorrent in Radarr & Sonarr
+*(You can skip this if you passed `--qbit-pass` to `./setup.sh`.)*
+
+1. Open **Radarr (`http://localhost:7878`)**:
+   - Complete the initial auth prompt if shown.
+   - Go to **Settings → Download Clients → `+` → qBittorrent**:
+     - **Host:** `qbittorrent` *(important: do **not** use `localhost`—inside Docker, use the service name `qbittorrent`)*
+     - **Port:** `8080`
+     - **Username / Password:** your qBittorrent WebUI login
+     - **Category:** `movies`
+   - Click **Test** (green checkmark), then **Save**.
+2. Open **Sonarr (`http://localhost:8989`)**:
+   - Go to **Settings → Download Clients → `+` → qBittorrent**:
+     - **Host:** `qbittorrent`
+     - **Port:** `8080`
+     - **Username / Password:** your qBittorrent WebUI login
+     - **Category:** `tv`
+   - Click **Test**, then **Save**.
+
+### Step 3 — Add Indexers in Prowlarr (`http://localhost:9696`)
+1. Open **http://localhost:9696**.
+2. Click **Indexers** in the left sidebar → **Add Indexer (`+`)**.
+3. Filter by **Protocol → Torrent**, click the **name** of an indexer you want to add, click **Test**, and click **Save**.
+4. Prowlarr automatically syncs saved indexers to both Radarr and Sonarr (you can also click **Sync App Indexers** at the top to push immediately).
+
+### Step 4 — Finish Pigeon Settings
+1. Launch **Pigeon** and click the **Settings** gear icon (top-left panel).
+2. Radarr, Sonarr, Media Folder, and `mpv` should already be pre-populated (or click **Auto-Detect Local Keys**).
+3. Paste your qBittorrent **`qbt_...` API Key** (or WebUI password) into the **qBittorrent API Key / Password** field and click **Save Settings**.
+4. Click **Test Connections** and confirm all 5 status cards show **Ready / Found / Online / Live**.
+
+---
+
+## 3. Optional — Add a VPN (Gluetun)
+
+To route all qBittorrent traffic through a VPN with an automatic killswitch:
+1. Edit `media-stack/vpn.env` and uncomment your VPN provider's WireGuard or OpenVPN credentials (see the [Gluetun Wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers)).
+2. In `media-stack/compose.yaml`:
+   - Uncomment the `gluetun:` service.
+   - On `qbittorrent:`, remove its `ports:` block and add:
+     ```yaml
+     network_mode: "service:gluetun"
+     depends_on:
+       gluetun:
+         condition: service_healthy
+     ```
+3. Restart the stack:
+   ```bash
+   docker compose -f media-stack/compose.yaml up -d
+   ```
+4. In **Radarr** and **Sonarr** → Settings → Download Clients → qBittorrent, change **Host** from `qbittorrent` to **`gluetun`**.
+
+---
+
+## 4. Video Playback & Orange Pi 4 Pro Tips
+
+- **Keyboard / Remote controls inside `mpv`:**
+  - `Left` / `Right` (`J` / `L`): Seek `-10s` / `+10s`
+  - `Shift+Left` / `Shift+Right`: Seek `-1m` / `+1m`
+  - `Space` / `Enter` (`P` / `K`): Play / Pause
+  - `Up` / `Down`: Volume `+5%` / `-5%`
+  - `M`: Mute | `A`: Audio track | `S` / `V`: Subtitles | `O`: Show progress bar
+  - `Esc` / `Backspace` / `Q`: Exit video and return to Pigeon (resume timestamp saved automatically)
+- **Deleting media:** Deleting a movie or episode in Pigeon's **Downloads** page removes it from Radarr/Sonarr, deletes the file on disk, and stops & removes the matching torrent + files in qBittorrent so disk space is freed immediately.
+- **Hardware decoding tuning:** See [PLAYER_FALLBACK.md](./PLAYER_FALLBACK.md) for Orange Pi 4 Pro `mpv` hardware-decoding flags and optional `uosc` customization.

@@ -92,6 +92,10 @@ export function mediaImagePath(path: string | undefined | null, nullValue="noIma
     return nullValue;
   }
 
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    return path;
+  }
+
   return `https://image.tmdb.org/t/p/w500${path}`;
 }
 

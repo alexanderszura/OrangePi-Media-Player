@@ -59,10 +59,252 @@ pub fn init_db(path: &std::path::Path) -> Result<Connection> {
             COALESCE(season, -1),
             COALESCE(episode, -1)
         );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         ",
     )?;
 
     Ok(conn)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub media_dir: String,
+    pub radarr_url: String,
+    pub radarr_api_key: String,
+    pub sonarr_url: String,
+    pub sonarr_api_key: String,
+    #[serde(default = "default_qbittorrent_url")]
+    pub qbittorrent_url: String,
+    #[serde(default = "default_qbittorrent_username")]
+    pub qbittorrent_username: String,
+    #[serde(default)]
+    pub qbittorrent_password: String,
+    pub player_command: String,
+    pub player_extra_args: String,
+}
+
+fn default_qbittorrent_url() -> String {
+    std::env::var("PIGEON_QBITTORRENT_URL")
+        .unwrap_or_else(|_| "http://localhost:8080".to_string())
+}
+
+fn default_qbittorrent_username() -> String {
+    std::env::var("PIGEON_QBITTORRENT_USER").unwrap_or_else(|_| "admin".to_string())
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            media_dir: default_media_dir(),
+            radarr_url: std::env::var("PIGEON_RADARR_URL")
+                .unwrap_or_else(|_| "http://localhost:7878".to_string()),
+            radarr_api_key: std::env::var("PIGEON_RADARR_API_KEY").unwrap_or_default(),
+            sonarr_url: std::env::var("PIGEON_SONARR_URL")
+                .unwrap_or_else(|_| "http://localhost:8989".to_string()),
+            sonarr_api_key: std::env::var("PIGEON_SONARR_API_KEY").unwrap_or_default(),
+            qbittorrent_url: default_qbittorrent_url(),
+            qbittorrent_username: default_qbittorrent_username(),
+            qbittorrent_password: std::env::var("PIGEON_QBITTORRENT_PASS").unwrap_or_default(),
+            player_command: std::env::var("PIGEON_PLAYER")
+                .unwrap_or_else(|_| "auto".to_string()),
+            player_extra_args: std::env::var("PIGEON_PLAYER_ARGS").unwrap_or_default(),
+        }
+    }
+}
+
+fn default_media_dir() -> String {
+    if let Ok(dir) = std::env::var("PIGEON_MEDIA_DIR") {
+        if !dir.trim().is_empty() {
+            return dir;
+        }
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let local_stack = std::path::PathBuf::from(&home)
+            .join("Documents")
+            .join("projects")
+            .join("seerr")
+            .join("downloads")
+            .join("media");
+        if local_stack.exists() {
+            return local_stack.to_string_lossy().to_string();
+        }
+    }
+
+    let container_default = std::path::PathBuf::from("/data/media");
+    if container_default.exists() {
+        return container_default.to_string_lossy().to_string();
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        return std::path::PathBuf::from(home)
+            .join("downloads")
+            .join("media")
+            .to_string_lossy()
+            .to_string();
+    }
+
+    "/data/media".to_string()
+}
+
+pub fn load_app_config(conn: &Connection) -> Result<AppConfig, String> {
+    let mut config = AppConfig::default();
+
+    let mut stmt = conn
+        .prepare("SELECT key, value FROM app_settings")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+
+    for row in rows {
+        let (key, value) = row.map_err(|e| e.to_string())?;
+        match key.as_str() {
+            "media_dir" => config.media_dir = value,
+            "radarr_url" => config.radarr_url = value,
+            "radarr_api_key" => config.radarr_api_key = value,
+            "sonarr_url" => config.sonarr_url = value,
+            "sonarr_api_key" => config.sonarr_api_key = value,
+            "qbittorrent_url" => config.qbittorrent_url = value,
+            "qbittorrent_username" => config.qbittorrent_username = value,
+            "qbittorrent_password" => config.qbittorrent_password = value,
+            "player_command" => config.player_command = value,
+            "player_extra_args" => config.player_extra_args = value,
+            _ => {}
+        }
+    }
+
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn get_app_config(db: tauri::State<'_, Database>) -> Result<AppConfig, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    load_app_config(&conn)
+}
+
+#[tauri::command]
+pub fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) -> Result<AppConfig, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let normalized = AppConfig {
+        media_dir: config.media_dir.trim().to_string(),
+        radarr_url: config.radarr_url.trim().trim_end_matches('/').to_string(),
+        radarr_api_key: config.radarr_api_key.trim().to_string(),
+        sonarr_url: config.sonarr_url.trim().trim_end_matches('/').to_string(),
+        sonarr_api_key: config.sonarr_api_key.trim().to_string(),
+        qbittorrent_url: config
+            .qbittorrent_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string(),
+        qbittorrent_username: config.qbittorrent_username.trim().to_string(),
+        qbittorrent_password: config.qbittorrent_password,
+        player_command: if config.player_command.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            config.player_command.trim().to_string()
+        },
+        player_extra_args: config.player_extra_args.trim().to_string(),
+    };
+
+    let entries = [
+        ("media_dir", normalized.media_dir.as_str()),
+        ("radarr_url", normalized.radarr_url.as_str()),
+        ("radarr_api_key", normalized.radarr_api_key.as_str()),
+        ("sonarr_url", normalized.sonarr_url.as_str()),
+        ("sonarr_api_key", normalized.sonarr_api_key.as_str()),
+        ("qbittorrent_url", normalized.qbittorrent_url.as_str()),
+        ("qbittorrent_username", normalized.qbittorrent_username.as_str()),
+        ("qbittorrent_password", normalized.qbittorrent_password.as_str()),
+        ("player_command", normalized.player_command.as_str()),
+        ("player_extra_args", normalized.player_extra_args.as_str()),
+    ];
+
+    for (key, value) in entries {
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    Ok(normalized)
+}
+
+pub fn save_watch_progress_conn(
+    conn: &Connection,
+    media_id: i64,
+    media_type: &str,
+    season: Option<i64>,
+    episode: Option<i64>,
+    time_watched: i64,
+    total_time: i64,
+    title: Option<&str>,
+    release_date: Option<&str>,
+    poster_path: Option<&str>,
+    backdrop_path: Option<&str>,
+) -> Result<(), String> {
+    conn.execute(
+        "
+        INSERT INTO watch_progress (
+            media_id,
+            media_type,
+            season,
+            episode,
+            time_watched,
+            total_time,
+            updated_at,
+            title,
+            release_date,
+            poster_path,
+            backdrop_path
+        )
+        VALUES (
+            ?1,
+            ?2,
+            ?3,
+            ?4,
+            ?5,
+            ?6,
+            unixepoch(),
+            ?7,
+            ?8,
+            ?9,
+            ?10
+        )
+        ON CONFLICT
+        DO UPDATE SET
+            time_watched = excluded.time_watched,
+            total_time = excluded.total_time,
+            updated_at = excluded.updated_at,
+            title = COALESCE(excluded.title, watch_progress.title),
+            release_date = COALESCE(excluded.release_date, watch_progress.release_date),
+            poster_path = COALESCE(excluded.poster_path, watch_progress.poster_path),
+            backdrop_path = COALESCE(excluded.backdrop_path, watch_progress.backdrop_path)
+        ",
+        (
+            media_id,
+            media_type,
+            season,
+            episode,
+            time_watched,
+            total_time,
+            title,
+            release_date,
+            poster_path,
+            backdrop_path,
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
 }
 
 fn ensure_column(conn: &Connection, column_name: &str, column_definition: &str) -> Result<()> {

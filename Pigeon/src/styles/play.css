@@ -140,3 +140,269 @@
     padding: 24px 24px 0;
   }
 }
+
+/* ---------------------------------------------------------
+   Native external player screen (mpv / vlc / ffplay)
+   --------------------------------------------------------- */
+
+.player--native {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background:
+    radial-gradient(ellipse 680px 420px at 50% 45%, rgba(255, 157, 61, 0.1), transparent 70%),
+    #08080b;
+}
+
+.player__card {
+  width: min(640px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 32px 36px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.player__title {
+  font-size: 1.75rem;
+  color: var(--text);
+}
+
+.player__subtitle {
+  font-size: 0.98rem;
+  color: var(--text-muted);
+}
+
+.player__status-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-display);
+}
+
+.player__path {
+  display: block;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+
+.player__notice {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 157, 61, 0.35);
+  background: rgba(255, 157, 61, 0.1);
+  color: var(--accent-soft);
+  font-size: 0.88rem;
+}
+
+.player__error {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 62, 120, 0.45);
+  background: rgba(255, 62, 120, 0.12);
+  color: var(--play-soft);
+  font-size: 0.92rem;
+  word-break: break-word;
+}
+
+.player__progress-bar {
+  width: 100%;
+  height: 10px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-soft);
+}
+
+.player__progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--play));
+}
+
+.player__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.player__action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.player__action-btn:hover,
+.player__action-btn:focus-visible {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-glow-accent);
+}
+
+.player__action-btn--primary {
+  border-color: rgba(255, 157, 61, 0.5);
+  background: rgba(255, 157, 61, 0.16);
+  color: var(--accent-soft);
+}
+
+.player__action-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ---------------------------------------------------------
+   Option B — Transparent HUD Overlay over borderless mpv
+   --------------------------------------------------------- */
+
+.player--hud {
+  background: transparent;
+}
+
+.player__scrim--bottom {
+  bottom: 0;
+  height: 240px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent);
+}
+
+.player__hud-title {
+  font-size: 1.35rem;
+  color: var(--text);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
+}
+
+.player__center-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 8;
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 62, 120, 0.65);
+  background: rgba(16, 16, 22, 0.78);
+  color: var(--play-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.9rem;
+  pointer-events: none;
+}
+
+.player__bottom-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 56px 36px;
+}
+
+.player--controls-hidden .player__bottom-bar {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.player__timeline {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.player__time {
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 58px;
+  text-align: center;
+}
+
+.player__scrubber {
+  flex: 1 1 auto;
+  height: 8px;
+  accent-color: var(--play);
+  cursor: pointer;
+}
+
+.player__controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.player__controls-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.player__hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 18px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: rgba(23, 23, 28, 0.85);
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.player__hud-btn:hover,
+.player__hud-btn:focus-visible {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.player__hud-btn--primary {
+  border-color: rgba(255, 62, 120, 0.55);
+  background: rgba(255, 62, 120, 0.25);
+  color: var(--play-soft);
+}
+
+.player__hud-btn--primary:hover,
+.player__hud-btn--primary:focus-visible {
+  border-color: var(--play);
+  outline-color: var(--play);
+  background: rgba(255, 62, 120, 0.36);
+}
+
+@media (max-width: 720px) {
+  .player__bottom-bar {
+    padding: 0 20px 24px;
+  }
+}

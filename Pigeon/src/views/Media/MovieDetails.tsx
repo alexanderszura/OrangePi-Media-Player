@@ -38,7 +38,7 @@ export default function MovieDetails() {
 
                 <p className="detail-overview">{titleInfo.overview}</p>
 
-                <PlayButton type="movie" details={titleInfo}/>
+                <PlayButton type="movie" details={titleInfo} showLabel />
             </div>
         </div>
     );

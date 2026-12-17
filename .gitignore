@@ -182,3 +182,9 @@ cython_debug/
 /exmapleRequests
 Pigeon/src-tauri/src/secrets.rs
 Pigeon/src/secrets.ts
+
+# Local media-stack runtime state & secrets
+media-stack/.env
+media-stack/vpn.env
+media-stack/config/
+media-stack/downloads/

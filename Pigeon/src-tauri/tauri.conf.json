@@ -42,6 +42,7 @@
           "http://asset.localhost",
           "https://asset.localhost",
           "https://image.tmdb.org",
+          "https://artworks.thetvdb.com",
           "https://images.igdb.com",
           "data:"
         ],

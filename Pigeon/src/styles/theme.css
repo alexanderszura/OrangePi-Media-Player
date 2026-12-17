@@ -109,6 +109,13 @@ body,
   height: 100%;
 }
 
+html.hud-transparent,
+body.hud-transparent,
+body.hud-transparent #root {
+  background: transparent !important;
+  background-image: none !important;
+}
+
 html {
   -webkit-tap-highlight-color: transparent;
 }

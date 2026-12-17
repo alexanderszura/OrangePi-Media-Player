@@ -1,16 +1,21 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import "../../styles/search.css";
-import { FaArrowLeftLong, FaArrowRightLong } from "react-icons/fa6";
+import { FaArrowLeftLong, FaArrowRightLong, FaDownload, FaGear } from "react-icons/fa6";
 import * as API from "../../api";
 import { SearchResult } from "../../responses";
 import Keyboard from "../../components/keyboardCard.tsx";
 import { MediaCard } from "../../components/mediaCard.tsx";
 import { getCurrentVersion } from "../../updater.ts";
 import { MediaIdentifier, useDataProvider, WatchProgress } from "../../dataContext.tsx";
+import { getDownloadedLibrary, getDownloadsOverview } from "../../mediaStack.ts";
 
 export default function Search() {
+    const navigate = useNavigate();
     const [search, setSearch] = useState("");
     const [media, setMedia] = useState<SearchResult[]>([]);
+    const [homeHeading, setHomeHeading] = useState("Continue Watching");
+    const [activeDownloadCount, setActiveDownloadCount] = useState(0);
     const [page, setPage] = useState(0);
     const [version, setVersion] = useState("");
     const [watchProgressMap, setWatchProgressMap] = useState<Map<string, WatchProgress>>(new Map());
@@ -18,6 +23,9 @@ export default function Search() {
 
     useEffect(() => {
         getCurrentVersion().then(setVersion);
+        getDownloadsOverview()
+            .then((overview) => setActiveDownloadCount(overview.active.length))
+            .catch(() => {});
     }, []);
 
     const MAX_TITLES_PER_PAGE = 15;
@@ -34,27 +42,21 @@ export default function Search() {
         setPage(0);
 
         if (value === "") {
-            const recentProgress = await getLatestWatched(MAX_TITLES_PER_PAGE * 4);
+            const [recentProgress, downloadedLibrary] = await Promise.all([
+                getLatestWatched(MAX_TITLES_PER_PAGE * 4),
+                getDownloadedLibrary().catch(() => []),
+            ]);
             const seenKeys = new Set<string>();
-            const recentlyWatched = recentProgress
-                .filter((item) => {
-                    const key = `${item.media_type}-${item.media_id}`;
-                    if (seenKeys.has(key)) {
-                        return false;
-                    }
+            const combined: SearchResult[] = [];
+            const progressEntries: [string, WatchProgress][] = [];
 
-                    seenKeys.add(key);
-                    return true;
-                })
-                .slice(0, MAX_TITLES_PER_PAGE);
-
-            setWatchProgressMap(new Map(
-                recentlyWatched.map(item => [`${item.media_type}-${item.media_id}`, item])
-            ));
-
-            setMedia(recentlyWatched
-                .filter((item) => item.media_type === "movie" || item.media_type === "tv")
-                .map((item) => ({
+            for (const item of recentProgress) {
+                if (item.media_type !== "movie" && item.media_type !== "tv") continue;
+                const key = `${item.media_type}-${item.media_id}`;
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                progressEntries.push([key, item]);
+                combined.push({
                     id: item.media_id,
                     media_type: item.media_type as "movie" | "tv",
                     title: item.title ?? "Unknown Title",
@@ -62,8 +64,38 @@ export default function Search() {
                     poster_path: item.poster_path ?? item.backdrop_path,
                     backdrop_path: item.backdrop_path,
                     genre_ids: [],
-                }))
-            );
+                });
+            }
+
+            const recentCount = combined.length;
+
+            for (const item of downloadedLibrary) {
+                const key = `${item.media_type}-${item.id}`;
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                combined.push({
+                    id: item.id,
+                    media_type: item.media_type,
+                    title: item.title,
+                    release_date: item.release_date ?? "",
+                    poster_path: item.poster_path ?? item.backdrop_path,
+                    backdrop_path: item.backdrop_path,
+                    overview: item.overview ?? undefined,
+                    vote_average: item.vote_average ?? undefined,
+                    genre_ids: [],
+                });
+            }
+
+            if (recentCount > 0 && downloadedLibrary.length > 0) {
+                setHomeHeading("Continue Watching & Downloaded");
+            } else if (recentCount === 0 && downloadedLibrary.length > 0) {
+                setHomeHeading("Downloaded Library");
+            } else {
+                setHomeHeading("Continue Watching");
+            }
+
+            setWatchProgressMap(new Map(progressEntries));
+            setMedia(combined);
             return;
         }
 
@@ -94,7 +126,34 @@ export default function Search() {
     return (
         <div className="search-view">
             <div className="search-panel">
-                <h1 className="search-heading">Search TV & Movies</h1>
+                <div className="search-panel-header">
+                    <h1 className="search-heading">Search TV & Movies</h1>
+                    <div className="search-panel-actions">
+                        <button
+                            type="button"
+                            className="icon-button search-downloads-btn"
+                            aria-label="Downloads"
+                            title="Downloads"
+                            onClick={() => navigate("/downloads")}
+                        >
+                            <FaDownload />
+                            {activeDownloadCount > 0 && (
+                                <span className="search-downloads-badge">
+                                    {activeDownloadCount}
+                                </span>
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            className="icon-button"
+                            aria-label="Media stack and player settings"
+                            title="Settings"
+                            onClick={() => navigate("/settings")}
+                        >
+                            <FaGear />
+                        </button>
+                    </div>
+                </div>
                 <input
                     id="search"
                     className="search-input"
@@ -127,7 +186,7 @@ export default function Search() {
                 ) : (
                     <>
                         <div className="continue-text">
-                            {search === "" ? "Continue Watching" : "Search Results"}
+                            {search === "" ? homeHeading : "Search Results"}
                         </div>
                         <div className="media-container">
                             {media

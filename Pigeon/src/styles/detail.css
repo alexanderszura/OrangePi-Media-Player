@@ -149,7 +149,48 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   margin-top: 12px;
+}
+
+.episodes-header__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.season-download-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 157, 61, 0.45);
+  background: rgba(255, 157, 61, 0.14);
+  color: var(--accent-soft);
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.season-download-button:hover,
+.season-download-button:focus-visible {
+  background: rgba(255, 157, 61, 0.24);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-glow-accent);
+}
+
+.season-download-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.season-download-notice {
+  font-size: 0.88rem;
+  color: var(--accent-soft);
 }
 
 .episodes-container {

@@ -130,6 +130,8 @@ export function useSpatialNavigation() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (location.pathname.toLowerCase().startsWith("/play/")) return;
+
       const active = document.activeElement as HTMLElement | null;
 
       // Never fight the native <video> element's own keyboard controls.
@@ -163,5 +165,5 @@ export function useSpatialNavigation() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [navigate]);
+  }, [navigate, location.pathname]);
 }

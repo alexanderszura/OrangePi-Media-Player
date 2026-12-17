@@ -1,6 +1,6 @@
 import { useLoaderData, useNavigate, useParams } from "react-router-dom";
 import { fetchTitleInfo, mediaImagePath } from "../../api";
-import { MediaDetails, SeasonDetails, SeasonEpisode, toSeasonDetails } from "../../responses";
+import { MediaDetails, SeasonDetails } from "../../responses";
 import { FaArrowLeft } from "react-icons/fa6";
 import "../../styles/detail.css";
 import { useEffect, useState } from "react";
@@ -10,9 +10,13 @@ export default function EpisodeDetails() {
     const navigate = useNavigate();
     const seasonInfo = useLoaderData() as SeasonDetails;
 
-    const { id, season, episode } = useParams();
+    const { id, episode } = useParams();
 
-    const episodeInfo = seasonInfo.episodes[Number(episode)];
+    const episodeNum = Number(episode);
+    const episodeInfo =
+        seasonInfo.episodes.find((ep) => ep.episode_number === episodeNum) ??
+        seasonInfo.episodes[episodeNum - 1] ??
+        seasonInfo.episodes[0];
 
     const [details, setDetails] = useState<null | MediaDetails>(null);
 
@@ -25,8 +29,23 @@ export default function EpisodeDetails() {
             setDetails(data);
         }
 
-        start();
-    }, [id]);
+        void start();
+    }, [id, episodeInfo]);
+
+    if (!episodeInfo) {
+        return (
+            <div className="detail-view">
+                <button
+                    className="back-button icon-button"
+                    onClick={() => navigate(-1)}
+                    aria-label="Go back"
+                >
+                    <FaArrowLeft />
+                </button>
+                <p>Episode not found.</p>
+            </div>
+        );
+    }
 
     return (
         <div className="detail-view">
@@ -57,7 +76,7 @@ export default function EpisodeDetails() {
 
                 <p className="detail-overview">{episodeInfo.overview}</p>
 
-                { details && <PlayButton type="tv" details={ details } /> }
+                { details && <PlayButton type="tv" details={ details } showLabel /> }
             </div>
         </div>
     );
