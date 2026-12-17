@@ -303,6 +303,38 @@ fn qb_cache() -> &'static Mutex<QbAuthCache> {
     QB_AUTH_CACHE.get_or_init(|| Mutex::new(QbAuthCache::default()))
 }
 
+static ARR_REFRESH_THROTTLE: std::sync::OnceLock<Mutex<HashMap<String, Instant>>> =
+    std::sync::OnceLock::new();
+
+async fn nudge_arr_import_if_ready(client: &Client, service: &str, base: &str, api_key: &str) {
+    let should_nudge = {
+        let map = ARR_REFRESH_THROTTLE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut guard) = map.lock() {
+            let now = Instant::now();
+            match guard.get(service) {
+                Some(last) if now.duration_since(*last) < Duration::from_secs(15) => false,
+                _ => {
+                    guard.insert(service.to_string(), now);
+                    true
+                }
+            }
+        } else {
+            false
+        }
+    };
+
+    if !should_nudge {
+        return;
+    }
+
+    let _ = client
+        .post(format!("{base}/api/v3/command"))
+        .header("X-Api-Key", api_key)
+        .json(&json!({ "name": "RefreshMonitoredDownloads" }))
+        .send()
+        .await;
+}
+
 enum QbAuthHeader {
     None,
     Bearer(String),
@@ -1957,11 +1989,17 @@ pub async fn get_downloads_overview(
             .await
         {
             if let Ok(queue) = resp.json::<QueuePage<RadarrQueueRecord>>().await {
+                let mut needs_import_nudge = false;
                 for rec in queue.records {
                     let live = rec
                         .download_id
                         .as_deref()
                         .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
+                    if let Some(t) = live {
+                        if t.progress >= 0.999 && t.amount_left == 0 {
+                            needs_import_nudge = true;
+                        }
+                    }
                     let progress = live
                         .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
                         .unwrap_or_else(|| compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0));
@@ -2004,6 +2042,9 @@ pub async fn get_downloads_overview(
                         ),
                         time_left,
                     });
+                }
+                if needs_import_nudge {
+                    nudge_arr_import_if_ready(&client, "radarr", base, &config.radarr_api_key).await;
                 }
             }
         }
@@ -2069,11 +2110,17 @@ pub async fn get_downloads_overview(
             .await
         {
             if let Ok(queue) = resp.json::<QueuePage<SonarrQueueRecord>>().await {
+                let mut needs_import_nudge = false;
                 for rec in queue.records {
                     let live = rec
                         .download_id
                         .as_deref()
                         .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
+                    if let Some(t) = live {
+                        if t.progress >= 0.999 && t.amount_left == 0 {
+                            needs_import_nudge = true;
+                        }
+                    }
                     let progress = live
                         .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
                         .unwrap_or_else(|| compute_queue_progress(rec.size, rec.sizeleft).unwrap_or(0.0));
@@ -2125,6 +2172,9 @@ pub async fn get_downloads_overview(
                         ),
                         time_left,
                     });
+                }
+                if needs_import_nudge {
+                    nudge_arr_import_if_ready(&client, "sonarr", base, &config.sonarr_api_key).await;
                 }
             }
         }
