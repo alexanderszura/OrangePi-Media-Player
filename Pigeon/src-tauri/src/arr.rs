@@ -95,6 +95,7 @@ struct SystemStatusResponse {
 #[serde(rename_all = "camelCase")]
 struct RootFolder {
     path: String,
+    accessible: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,7 +453,8 @@ async fn check_arr_service(client: &Client, name: &str, url: &str, api_key: &str
         };
     }
 
-    let endpoint = format!("{}/api/v3/system/status", url.trim_end_matches('/'));
+    let base = url.trim_end_matches('/');
+    let endpoint = format!("{base}/api/v3/system/status");
     match client.get(&endpoint).header("X-Api-Key", api_key).send().await {
         Ok(resp) if resp.status().is_success() => {
             let version = resp
@@ -460,14 +462,63 @@ async fn check_arr_service(client: &Client, name: &str, url: &str, api_key: &str
                 .await
                 .ok()
                 .and_then(|s| s.version);
+
+            let mut warnings: Vec<&str> = Vec::new();
+            if let Ok(r) = client
+                .get(format!("{base}/api/v3/indexer"))
+                .header("X-Api-Key", api_key)
+                .send()
+                .await
+            {
+                if let Ok(items) = r.json::<Vec<Value>>().await {
+                    if items.is_empty() {
+                        warnings.push("no indexers");
+                    }
+                }
+            }
+            if let Ok(r) = client
+                .get(format!("{base}/api/v3/downloadclient"))
+                .header("X-Api-Key", api_key)
+                .send()
+                .await
+            {
+                if let Ok(items) = r.json::<Vec<Value>>().await {
+                    if items.is_empty() {
+                        warnings.push("no download client");
+                    }
+                }
+            }
+            if let Ok(r) = client
+                .get(format!("{base}/api/v3/rootfolder"))
+                .header("X-Api-Key", api_key)
+                .send()
+                .await
+            {
+                if let Ok(folders) = r.json::<Vec<RootFolder>>().await {
+                    let has_accessible = folders
+                        .iter()
+                        .any(|f| f.accessible.unwrap_or(true));
+                    if !has_accessible {
+                        warnings.push("no accessible root folder");
+                    }
+                }
+            }
+
+            let ver_str = version
+                .as_ref()
+                .map(|v| format!(" (v{v})"))
+                .unwrap_or_default();
+            let message = if warnings.is_empty() {
+                format!("Connected{ver_str}")
+            } else {
+                format!("Connected{ver_str} — missing: {}", warnings.join(", "))
+            };
+
             ServiceHealth {
                 configured: true,
-                reachable: true,
-                version: version.clone(),
-                message: format!(
-                    "Connected{}",
-                    version.map(|v| format!(" (v{v})")).unwrap_or_default()
-                ),
+                reachable: warnings.is_empty(),
+                version,
+                message,
             }
         }
         Ok(resp) => ServiceHealth {
@@ -483,6 +534,51 @@ async fn check_arr_service(client: &Client, name: &str, url: &str, api_key: &str
             message: format!("Unreachable: {err}"),
         },
     }
+}
+
+async fn validate_arr_download_ready(
+    client: &Client,
+    name: &str,
+    base: &str,
+    api_key: &str,
+) -> Result<(), String> {
+    let mut issues: Vec<String> = Vec::new();
+
+    if let Ok(resp) = client
+        .get(format!("{base}/api/v3/indexer"))
+        .header("X-Api-Key", api_key)
+        .send()
+        .await
+    {
+        if let Ok(indexers) = resp.json::<Vec<Value>>().await {
+            if indexers.is_empty() {
+                issues.push(format!(
+                    "no indexers in {name} (add indexers in Prowlarr and connect {name} under Settings -> Apps)"
+                ));
+            }
+        }
+    }
+
+    if let Ok(resp) = client
+        .get(format!("{base}/api/v3/downloadclient"))
+        .header("X-Api-Key", api_key)
+        .send()
+        .await
+    {
+        if let Ok(clients) = resp.json::<Vec<Value>>().await {
+            if clients.is_empty() {
+                issues.push(format!(
+                    "no download client in {name} (add qBittorrent in {name} -> Settings -> Download Clients)"
+                ));
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("Cannot download yet: {}.", issues.join("; ")));
+    }
+
+    Ok(())
 }
 
 fn extract_xml_api_key(path: &Path) -> Option<String> {
@@ -958,6 +1054,8 @@ pub async fn request_movie_download(
     let client = build_client()?;
     let base = config.radarr_url.trim_end_matches('/');
 
+    validate_arr_download_ready(&client, "Radarr", base, &config.radarr_api_key).await?;
+
     // 1. Check if movie is already in Radarr
     let existing: Vec<RadarrMovie> = client
         .get(format!("{base}/api/v3/movie?tmdbId={tmdb_id}"))
@@ -1012,10 +1110,11 @@ pub async fn request_movie_download(
         .map_err(|e| format!("Invalid Radarr root folders response: {e}"))?;
 
     let root_folder = root_folders
-        .first()
+        .iter()
+        .find(|f| f.accessible.unwrap_or(true))
         .map(|f| f.path.clone())
         .ok_or_else(|| {
-            "No Root Folder configured in Radarr (add /data/media/movies in Radarr Settings -> Media Management).".to_string()
+            "No accessible Root Folder configured in Radarr (add /data/media/movies in Radarr Settings -> Media Management).".to_string()
         })?;
 
     let profiles: Vec<QualityProfile> = client
@@ -1095,6 +1194,8 @@ pub async fn request_tv_download(
     let client = build_client()?;
     let base = config.sonarr_url.trim_end_matches('/');
 
+    validate_arr_download_ready(&client, "Sonarr", base, &config.sonarr_api_key).await?;
+
     // 1. Find or add the series in Sonarr
     let series = match find_sonarr_series_by_tmdb(&client, base, &config.sonarr_api_key, tmdb_id).await {
         Some(existing) => existing,
@@ -1112,10 +1213,11 @@ pub async fn request_tv_download(
                 .map_err(|e| format!("Invalid Sonarr root folders response: {e}"))?;
 
             let root_folder = root_folders
-                .first()
+                .iter()
+                .find(|f| f.accessible.unwrap_or(true))
                 .map(|f| f.path.clone())
                 .ok_or_else(|| {
-                    "No Root Folder configured in Sonarr (add /data/media/tv in Sonarr Settings -> Media Management).".to_string()
+                    "No accessible Root Folder configured in Sonarr (add /data/media/tv in Sonarr Settings -> Media Management).".to_string()
                 })?;
 
             let profiles: Vec<QualityProfile> = client

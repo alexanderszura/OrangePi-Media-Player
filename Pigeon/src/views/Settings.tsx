@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FaArrowLeft, FaCheck, FaKey, FaStethoscope } from "react-icons/fa6";
+import TVDropdown from "../components/dropdown";
 import {
   AppConfig,
   StackStatus,
@@ -10,6 +11,13 @@ import {
   testMediaStack,
 } from "../mediaStack";
 import "../styles/settings.css";
+
+const PLAYER_OPTIONS = [
+  { label: "Auto (mpv -> vlc -> ffplay)", value: "auto" },
+  { label: "mpv (recommended, resume sync)", value: "mpv" },
+  { label: "VLC", value: "vlc" },
+  { label: "ffplay", value: "ffplay" },
+];
 
 export default function Settings() {
   const navigate = useNavigate();
@@ -107,8 +115,9 @@ export default function Settings() {
   };
 
   return (
-    <div className="settings-view">
-      <div className="settings-header">
+    <div className="settings-page">
+      <div className="settings-view">
+        <div className="settings-header">
         <button
           type="button"
           className="icon-button"
@@ -145,17 +154,13 @@ export default function Settings() {
           </div>
 
           <div className="settings-field">
-            <label htmlFor="player-command">System Video Player</label>
-            <select
-              id="player-command"
+            <label>System Video Player</label>
+            <TVDropdown
+              className="settings-dropdown"
               value={config.player_command}
-              onChange={(e) => updateField("player_command", e.target.value)}
-            >
-              <option value="auto">Auto (mpv -&gt; vlc -&gt; ffplay)</option>
-              <option value="mpv">mpv (recommended, with resume sync)</option>
-              <option value="vlc">VLC</option>
-              <option value="ffplay">ffplay</option>
-            </select>
+              onChange={(val) => updateField("player_command", val)}
+              options={PLAYER_OPTIONS}
+            />
           </div>
 
           <div className="settings-field">
@@ -316,6 +321,7 @@ export default function Settings() {
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 }

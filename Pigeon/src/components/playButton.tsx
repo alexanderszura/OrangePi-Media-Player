@@ -216,7 +216,7 @@ export function PlayButton({
 
   const renderIcon = () => {
     if (isAvailable) return <FaCirclePlay />;
-    if (requesting || isDownloading || isMonitored) {
+    if (requesting || isDownloading) {
       return <FaSpinner className="play-button-spin" />;
     }
     return <FaDownload />;
@@ -231,7 +231,7 @@ export function PlayButton({
       : isDownloading
         ? `Downloading${availability?.progress != null ? ` ${Math.round(availability.progress)}%` : "..."}`
         : isMonitored
-          ? "Searching..."
+          ? "Monitored (Retry Search)"
           : "Download";
 
   return (
@@ -252,8 +252,10 @@ export function PlayButton({
         {showLabel && <span>{labelText}</span>}
       </button>
 
-      {showLabel && feedback && (
-        <p className="play-button-feedback">{feedback}</p>
+      {showLabel && (feedback || (!isAvailable && availability?.status_text)) && (
+        <p className="play-button-feedback">
+          {feedback ?? availability?.status_text}
+        </p>
       )}
 
       {playChoicePopup}
