@@ -254,6 +254,8 @@ struct SonarrQueueRecord {
 #[derive(Debug, Clone, Deserialize)]
 struct QbTorrent {
     hash: String,
+    #[serde(default)]
+    content_path: String,
     progress: f64,
     size: i64,
     amount_left: i64,
@@ -2319,6 +2321,133 @@ pub async fn get_downloads_overview(
     Ok(DownloadsOverview { active, downloaded })
 }
 
+#[cfg(unix)]
+fn file_dev_ino(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let md = fs::metadata(path).ok()?;
+    Some((md.dev(), md.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_dev_ino(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+fn resolve_torrent_host_path(media_dir: &str, content_path: &str) -> Option<PathBuf> {
+    if content_path.trim().is_empty() {
+        return None;
+    }
+
+    let raw = PathBuf::from(content_path);
+    if raw.exists() {
+        return Some(raw);
+    }
+
+    let media_path = Path::new(media_dir);
+    let data_root = media_path.parent().unwrap_or(media_path);
+    for prefix in ["/data/", "/downloads/"] {
+        if let Some(rest) = content_path.strip_prefix(prefix) {
+            let candidate = data_root.join(rest);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+            let alt = media_path.join(rest);
+            if alt.exists() {
+                return Some(alt);
+            }
+        }
+    }
+
+    None
+}
+
+async fn remove_matching_qbittorrent_torrents(
+    client: &Client,
+    config: &AppConfig,
+    target_dev_ino: Option<(u64, u64)>,
+    target_file_name: Option<&str>,
+) -> usize {
+    let base = config.qbittorrent_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return 0;
+    }
+
+    let qb_map = fetch_qbittorrent_map(client, config).await;
+    if qb_map.is_empty() {
+        return 0;
+    }
+
+    let mut matched_hashes: Vec<String> = Vec::new();
+    for torrent in qb_map.values() {
+        let Some(host_path) = resolve_torrent_host_path(&config.media_dir, &torrent.content_path)
+        else {
+            continue;
+        };
+
+        let mut video_files: Vec<PathBuf> = Vec::new();
+        if host_path.is_file() {
+            if is_video_file(&host_path) {
+                video_files.push(host_path.clone());
+            }
+        } else if host_path.is_dir() {
+            collect_video_files(&host_path, 4, &mut video_files);
+        }
+
+        let matched = video_files.iter().any(|vf| {
+            if let (Some(target_id), Some(vf_id)) = (target_dev_ino, file_dev_ino(vf)) {
+                if target_id == vf_id {
+                    return true;
+                }
+            }
+            if let Some(fname) = target_file_name {
+                if vf
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case(fname))
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            false
+        });
+
+        // Only delete the torrent if it contains this single video file (don't wipe a multi-episode season pack when deleting 1 episode)
+        if matched && video_files.len() <= 1 {
+            matched_hashes.push(torrent.hash.clone());
+        }
+    }
+
+    if matched_hashes.is_empty() {
+        return 0;
+    }
+
+    let Ok(auth) = qbittorrent_auth_header(client, config, false).await else {
+        return 0;
+    };
+
+    let hashes_param = matched_hashes.join("|");
+    let body = format!(
+        "hashes={}&deleteFiles=true",
+        form_encode_component(&hashes_param)
+    );
+
+    let req = apply_qb_auth(
+        client
+            .post(format!("{base}/api/v2/torrents/delete"))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Origin", base)
+            .header("Referer", base)
+            .body(body),
+        &auth,
+    );
+
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => matched_hashes.len(),
+        _ => 0,
+    }
+}
+
 #[tauri::command]
 pub async fn delete_downloaded_media(
     db: tauri::State<'_, Database>,
@@ -2327,7 +2456,19 @@ pub async fn delete_downloaded_media(
     let config = get_config(&db)?;
     let client = build_client()?;
 
-    match request.source.as_str() {
+    // Capture inode & filename BEFORE deleting from media_dir so we can also stop seeding & delete the matching torrent in qBittorrent
+    let target_dev_ino = request
+        .file_path
+        .as_deref()
+        .and_then(|p| file_dev_ino(Path::new(p)));
+    let target_file_name = request
+        .file_path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .map(ToOwned::to_owned);
+
+    let base_msg = match request.source.as_str() {
         "radarr" => {
             if has_arr_credentials(&config.radarr_url, &config.radarr_api_key) {
                 if let Some(movie_id) = request.arr_item_id {
@@ -2347,7 +2488,7 @@ pub async fn delete_downloaded_media(
             if let Some(ref path) = request.file_path {
                 let _ = safe_delete_file_in_media_dir(&config.media_dir, path);
             }
-            Ok("Movie deleted.".to_string())
+            "Movie deleted"
         }
         "sonarr" => {
             if has_arr_credentials(&config.sonarr_url, &config.sonarr_api_key) {
@@ -2377,15 +2518,30 @@ pub async fn delete_downloaded_media(
             if let Some(ref path) = request.file_path {
                 let _ = safe_delete_file_in_media_dir(&config.media_dir, path);
             }
-            Ok("Episode deleted.".to_string())
+            "Episode deleted"
         }
         _ => {
             let path = request
                 .file_path
+                .as_deref()
                 .ok_or_else(|| "No file path provided for deletion.".to_string())?;
-            safe_delete_file_in_media_dir(&config.media_dir, &path)?;
-            Ok("Local file deleted.".to_string())
+            safe_delete_file_in_media_dir(&config.media_dir, path)?;
+            "Local file deleted"
         }
+    };
+
+    let removed_torrents = remove_matching_qbittorrent_torrents(
+        &client,
+        &config,
+        target_dev_ino,
+        target_file_name.as_deref(),
+    )
+    .await;
+
+    if removed_torrents > 0 {
+        Ok(format!("{base_msg} and stopped/removed from qBittorrent."))
+    } else {
+        Ok(format!("{base_msg}."))
     }
 }
 
