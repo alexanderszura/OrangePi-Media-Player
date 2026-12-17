@@ -248,23 +248,11 @@ export function PlayButton({
   const isSearchingActively = requesting || (isMonitored && recentlyRequested);
 
   const handlePrimaryClick = () => {
-    if (isAvailable) {
-      if (watchProgress) {
-        setIsChoiceOpen(true);
-      } else {
-        playNavigation(false);
-      }
-    } else if (!isDownloading && !requesting) {
-      void handleDownload();
+    if (watchProgress) {
+      setIsChoiceOpen(true);
+    } else {
+      playNavigation(false);
     }
-  };
-
-  const renderIcon = () => {
-    if (isAvailable) return <FaCirclePlay />;
-    if (isSearchingActively || isDownloading) {
-      return <FaSpinner className="play-button-spin" />;
-    }
-    return <FaDownload />;
   };
 
   const hasPartialProgress =
@@ -272,47 +260,68 @@ export function PlayButton({
     watchProgress.total_time > 0 &&
     watchProgress.time_watched < watchProgress.total_time;
 
-  const labelText = isAvailable
-    ? hasPartialProgress
-      ? "Resume"
-      : "Play"
-    : isSearchingActively
-      ? `Searching for ${mediaNoun}...`
-      : isFinishing
-        ? "Finishing up..."
-        : isDownloading
-          ? availability?.progress != null && availability.progress > 0
-            ? `Downloading — ${Math.round(availability.progress)}%`
-            : "Starting download..."
-          : isMonitored
-            ? `Searching for ${mediaNoun} (Retry)`
-            : showLabel
-              ? `Download ${type === "tv" ? "Episode" : "Movie"}`
-              : "Download";
+  const primaryLabel = hasPartialProgress
+    ? "Resume"
+    : isAvailable
+      ? "Play"
+      : showLabel
+        ? `Stream ${type === "tv" ? "Episode" : "Movie"}`
+        : "Stream";
+
+  const downloadButtonLabel = isSearchingActively
+    ? `Searching for ${mediaNoun}...`
+    : isFinishing
+      ? "Finishing up..."
+      : isDownloading
+        ? availability?.progress != null && availability.progress > 0
+          ? `Downloading — ${Math.round(availability.progress)}%`
+          : "Starting download..."
+        : isMonitored
+          ? "Retry Download"
+          : "Download";
 
   const statusLine = feedback
     ? feedback
-    : !isAvailable && availability?.status_text
+    : isDownloading && availability?.status_text
       ? formatFriendlyStatus(availability.status_text)
       : null;
 
   return (
     <div className={showLabel ? "play-button-group" : undefined}>
-      <button
-        type="button"
-        className={
-          showLabel
-            ? `play-button-labeled ${isAvailable ? "play-button-labeled--ready" : ""}`
-            : `play-button-icon ${isAvailable ? "play-button-icon--ready" : "play-button-icon--download"}`
-        }
-        aria-label={`${labelText} ${mediaName ?? ""}`.trim()}
-        title={statusLine ?? labelText}
-        disabled={requesting || isDownloading}
-        onClick={handlePrimaryClick}
-      >
-        {renderIcon()}
-        {showLabel && <span>{labelText}</span>}
-      </button>
+      <div className={showLabel ? "play-button-row" : undefined}>
+        <button
+          type="button"
+          className={
+            showLabel
+              ? "play-button-labeled play-button-labeled--ready"
+              : "play-button-icon play-button-icon--ready"
+          }
+          aria-label={`${primaryLabel} ${mediaName ?? ""}`.trim()}
+          title={primaryLabel}
+          onClick={handlePrimaryClick}
+        >
+          <FaCirclePlay />
+          {showLabel && <span>{primaryLabel}</span>}
+        </button>
+
+        {showLabel && !isAvailable && (
+          <button
+            type="button"
+            className="play-button-secondary"
+            aria-label={`${downloadButtonLabel} ${mediaName ?? ""}`.trim()}
+            title="Save a copy to disk for offline playback"
+            disabled={requesting || isDownloading}
+            onClick={() => void handleDownload()}
+          >
+            {isSearchingActively || isDownloading ? (
+              <FaSpinner className="play-button-spin" />
+            ) : (
+              <FaDownload />
+            )}
+            <span>{downloadButtonLabel}</span>
+          </button>
+        )}
+      </div>
 
       {showLabel && statusLine && (
         <p className="play-button-feedback">{statusLine}</p>

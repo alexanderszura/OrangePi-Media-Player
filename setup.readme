@@ -1,6 +1,6 @@
 # OrangePi-Media-Player (Pigeon) — Setup Guide
 
-This guide walks through setting up the media stack (**qBittorrent**, **Prowlarr**, **Radarr**, **Sonarr**) and native **`mpv`** playback on an **Orange Pi 4 Pro (`arm64`)** or any Debian/Ubuntu Linux machine (`amd64`).
+This guide walks through setting up the media stack (**TorrServer**, **Prowlarr**, **Radarr**, **Sonarr**, and optional **qBittorrent**) and native **`mpv`** streaming/playback on an **Orange Pi 4 Pro (`arm64`)** or any Debian/Ubuntu Linux machine (`amd64`).
 
 ---
 
@@ -18,7 +18,7 @@ chmod +x setup.sh
 - Installs **Docker Engine** and the **Docker Compose plugin** (auto-detects Debian/Ubuntu and `arm64`/`amd64`), enables `docker.service`, and adds your user to the `docker` group.
 - Creates `./media-stack/` with `.env`, `vpn.env`, `config/`, and a unified `downloads/` folder (`torrents/` + `media/{movies,tv}`) so Radarr/Sonarr hardlink completed downloads with **0 extra disk writes** (important for SD/eMMC storage on Orange Pi).
 - Pre-configures qBittorrent's save paths to `/data/torrents/` and `/data/torrents/incomplete/`.
-- Starts **qBittorrent (`:8080`)**, **Prowlarr (`:9696`)**, **Radarr (`:7878`)**, and **Sonarr (`:8989`)**.
+- Starts **TorrServer (`:8090`)** (64 MiB RAM-only streaming cache—nothing saved to disk), **qBittorrent (`:8080`)**, **Prowlarr (`:9696`)**, **Radarr (`:7878`)**, and **Sonarr (`:8989`)**.
 - Automatically configures via API:
   - Radarr root folder (`/data/media/movies`), hardlinks, and `skipFreeSpaceCheckWhenImporting`
   - Radarr **`HD - 720p/1080p`** profile (disables `Remux-1080p` and blocks `CAM`/`TS`/`TC`/`Screener` tags via a `-10000` Custom Format)
@@ -110,5 +110,6 @@ To route all qBittorrent traffic through a VPN with an automatic killswitch:
   - `Up` / `Down`: Volume `+5%` / `-5%`
   - `M`: Mute | `A`: Audio track | `S` / `V`: Subtitles | `O`: Show progress bar
   - `Esc` / `Backspace` / `Q`: Exit video and return to Pigeon (resume timestamp saved automatically)
-- **Deleting media:** Deleting a movie or episode in Pigeon's **Downloads** page removes it from Radarr/Sonarr, deletes the file on disk, and stops & removes the matching torrent + files in qBittorrent so disk space is freed immediately.
+- **Direct RAM Streaming (default):** Clicking **Stream** on any movie or TV episode searches your Prowlarr indexers via Radarr/Sonarr (respecting your 720p/1080p + no-CAM filters), starts streaming from RAM via **TorrServer (`:8090`)**, and launches fullscreen **`mpv`**. When you exit `mpv`, watch progress is saved automatically and TorrServer drops the stream from RAM so no disk space is consumed.
+- **Optional Offline Downloads:** You can still save movies/episodes to disk via the secondary **Download** button (using qBittorrent) and manage/delete them on Pigeon's **Downloads** page. Deleting downloaded media removes it from Radarr/Sonarr, deletes the file on disk, and stops & removes the matching torrent + files in qBittorrent.
 - **Hardware decoding tuning:** See [PLAYER_FALLBACK.md](./PLAYER_FALLBACK.md) for Orange Pi 4 Pro `mpv` hardware-decoding flags and optional `uosc` customization.

@@ -8,7 +8,7 @@ set -euo pipefail
 # Installs & configures:
 #   - mpv (native hardware-accelerated video player)
 #   - Docker Engine + Docker Compose plugin
-#   - Multi-arch stack: qBittorrent, Prowlarr, Radarr, Sonarr
+#   - Multi-arch stack: TorrServer (RAM streaming), qBittorrent, Prowlarr, Radarr, Sonarr
 #   - Radarr/Sonarr root folders (/data/media/{movies,tv}), hardlinks,
 #     720p/1080p quality profiles (no Remux-1080p, blocks CAM/TS/TC),
 #     and Prowlarr Full-Sync app connections
@@ -167,6 +167,7 @@ mkdir -p \
   "${STACK_DIR}/config/prowlarr" \
   "${STACK_DIR}/config/radarr" \
   "${STACK_DIR}/config/sonarr" \
+  "${STACK_DIR}/config/torrserver" \
   "${DATA_DIR}/torrents/movies" \
   "${DATA_DIR}/torrents/tv" \
   "${DATA_DIR}/torrents/incomplete" \
@@ -212,7 +213,7 @@ fi
 # ------------------------------------------------------------------------------
 # 4. Pull images and start containers
 # ------------------------------------------------------------------------------
-log "Pulling and starting qBittorrent, Prowlarr, Radarr, and Sonarr..."
+log "Pulling and starting TorrServer, qBittorrent, Prowlarr, Radarr, and Sonarr..."
 run_docker_compose pull
 run_docker_compose up -d
 
@@ -425,6 +426,48 @@ if qbit_pass:
         if st >= 400:
             print(f"       warning: {res}")
 
+# --- Configure TorrServer for RAM-only streaming (no disk writes) ---
+def wait_for_torrserver(timeout: int = 45) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen("http://localhost:8090/echo", timeout=5) as r:
+                if r.status < 400:
+                    return True
+        except Exception:
+            pass
+        time.sleep(1.5)
+    return False
+
+if wait_for_torrserver():
+    try:
+        req = urllib.request.Request(
+            "http://localhost:8090/settings",
+            data=json.dumps({"action": "get"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            ts_sets = json.loads(r.read().decode())
+        ts_sets["UseDisk"] = False
+        ts_sets["CacheSize"] = 67108864
+        ts_sets["PreloadCache"] = 15
+        ts_sets["ConnectionsLimit"] = 40
+        ts_sets["RemoveCacheOnDrop"] = True
+        req2 = urllib.request.Request(
+            "http://localhost:8090/settings",
+            data=json.dumps({"action": "set", "sets": ts_sets}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=10):
+            pass
+        print("  [ok] TorrServer: configured 64 MiB RAM-only streaming cache (UseDisk=false)")
+    except Exception as exc:
+        print(f"  [warn] TorrServer settings update skipped: {exc}")
+else:
+    print("  [warn] TorrServer did not respond on :8090 within 45s")
+
 # --- Pre-seed Pigeon SQLite app_settings ---
 pigeon_dir = target_home / ".local" / "share" / "com.pigeon"
 pigeon_dir.mkdir(parents=True, exist_ok=True)
@@ -441,6 +484,7 @@ settings = {
     "sonarr_api_key": sonarr_key,
     "qbittorrent_url": "http://localhost:8080",
     "qbittorrent_username": qbit_user,
+    "torrserver_url": "http://localhost:8090",
     "player_command": "auto",
 }
 if qbit_api_key:
@@ -472,6 +516,7 @@ echo "==========================================================================
 echo " Setup Complete!"
 echo "=============================================================================="
 echo " Services running:"
+echo "   - TorrServer  : http://localhost:8090 (RAM streaming)"
 echo "   - qBittorrent : http://localhost:8080"
 echo "   - Prowlarr    : http://localhost:9696"
 echo "   - Radarr      : http://localhost:7878"

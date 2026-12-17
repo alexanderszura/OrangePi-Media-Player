@@ -59,6 +59,8 @@ pub struct PlayLocalMediaRequest {
     pub release_date: Option<String>,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
+    #[serde(default)]
+    pub stream_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -599,18 +601,24 @@ pub async fn play_local_media(
     active: tauri::State<'_, ActivePlayer>,
     request: PlayLocalMediaRequest,
 ) -> Result<PlaybackResult, String> {
-    let media_path = PathBuf::from(&request.file_path);
-    if !media_path.is_file() {
-        return Err(format!(
-            "Media file does not exist on disk: {}",
-            request.file_path
-        ));
+    let target = request.file_path.trim().to_string();
+    let is_stream_url = target.starts_with("http://") || target.starts_with("https://");
+    if !is_stream_url {
+        let media_path = PathBuf::from(&target);
+        if !media_path.is_file() {
+            return Err(format!(
+                "Media file does not exist on disk: {}",
+                request.file_path
+            ));
+        }
     }
 
     let config = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         load_app_config(&conn)?
     };
+    let torrserver_url = config.torrserver_url.clone();
+    let cleanup_hash = request.stream_hash.clone();
 
     let detected = detect_player(&config.player_command).ok_or_else(|| {
         "No system video player found. Install mpv (recommended for Orange Pi: `sudo apt install -y mpv`) or vlc.".to_string()
@@ -697,10 +705,18 @@ pub async fn play_local_media(
                     }
                 }
 
+                if is_stream_url {
+                    cmd.arg("--cache=yes")
+                        .arg("--demuxer-max-bytes=64MiB")
+                        .arg("--demuxer-max-back-bytes=16MiB")
+                        .arg("--network-timeout=30")
+                        .arg("--force-seekable=yes");
+                }
+
                 for arg in &extra_args {
                     cmd.arg(arg);
                 }
-                cmd.arg(&media_path);
+                cmd.arg(&target);
             }
             PlayerKind::Vlc => {
                 cmd.arg("--fullscreen").arg("--play-and-exit");
@@ -710,7 +726,7 @@ pub async fn play_local_media(
                 for arg in &extra_args {
                     cmd.arg(arg);
                 }
-                cmd.arg(&media_path);
+                cmd.arg(&target);
             }
             PlayerKind::Ffplay => {
                 cmd.arg("-fs").arg("-autoexit");
@@ -720,13 +736,13 @@ pub async fn play_local_media(
                 for arg in &extra_args {
                     cmd.arg(arg);
                 }
-                cmd.arg(&media_path);
+                cmd.arg(&target);
             }
             PlayerKind::Custom => {
                 for arg in &extra_args {
                     cmd.arg(arg);
                 }
-                cmd.arg(&media_path);
+                cmd.arg(&target);
             }
         }
 
@@ -753,6 +769,10 @@ pub async fn play_local_media(
 
     if let Ok(mut guard) = active.session.lock() {
         *guard = None;
+    }
+
+    if let Some(hash) = cleanup_hash.filter(|h| !h.trim().is_empty()) {
+        crate::arr::remove_torrserver_hash(&torrserver_url, &hash).await;
     }
 
     result

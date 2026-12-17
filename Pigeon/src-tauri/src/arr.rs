@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv",
@@ -71,8 +72,26 @@ pub struct StackStatus {
     pub radarr: ServiceHealth,
     pub sonarr: ServiceHealth,
     pub qbittorrent: ServiceHealth,
+    pub torrserver: ServiceHealth,
     pub player_detected: Option<String>,
     pub player_message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamResolution {
+    pub stream_url: String,
+    pub is_local: bool,
+    pub torrserver_hash: Option<String>,
+    pub release_title: Option<String>,
+    pub quality: Option<String>,
+    pub seeders: Option<i64>,
+    pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamStatusEvent {
+    pub stage: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -582,6 +601,75 @@ fn build_client() -> Result<Client, String> {
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
 }
 
+fn build_stream_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("Failed to initialize streaming HTTP client: {e}"))
+}
+
+async fn check_torrserver_service(client: &Client, config: &AppConfig) -> ServiceHealth {
+    let base = config.torrserver_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return ServiceHealth {
+            configured: false,
+            reachable: false,
+            version: None,
+            message: "TorrServer URL is not set (required for direct streaming)".to_string(),
+        };
+    }
+
+    match client.get(format!("{base}/echo")).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let ver = resp
+                .text()
+                .await
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            ServiceHealth {
+                configured: true,
+                reachable: true,
+                version: ver.clone(),
+                message: format!(
+                    "Connected{} (RAM streaming ready)",
+                    ver.map(|v| format!(" ({v})")).unwrap_or_default()
+                ),
+            }
+        }
+        Ok(resp) => ServiceHealth {
+            configured: true,
+            reachable: false,
+            version: None,
+            message: format!("HTTP {} from TorrServer", resp.status()),
+        },
+        Err(err) => ServiceHealth {
+            configured: true,
+            reachable: false,
+            version: None,
+            message: format!("Unreachable: {err}"),
+        },
+    }
+}
+
+pub async fn remove_torrserver_hash(torrserver_url: &str, hash: &str) {
+    let base = torrserver_url.trim().trim_end_matches('/');
+    if base.is_empty() || hash.trim().is_empty() {
+        return;
+    }
+    let Ok(client) = build_client() else {
+        return;
+    };
+    let _ = client
+        .post(format!("{base}/torrents"))
+        .json(&json!({
+            "action": "rem",
+            "hash": hash
+        }))
+        .send()
+        .await;
+}
+
 fn get_config(db: &tauri::State<'_, Database>) -> Result<AppConfig, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     load_app_config(&conn)
@@ -1024,6 +1112,7 @@ pub async fn test_media_stack(db: tauri::State<'_, Database>) -> Result<StackSta
     let radarr = check_arr_service(&client, "Radarr", &config.radarr_url, &config.radarr_api_key).await;
     let sonarr = check_arr_service(&client, "Sonarr", &config.sonarr_url, &config.sonarr_api_key).await;
     let qbittorrent = check_qbittorrent_service(&client, &config).await;
+    let torrserver = check_torrserver_service(&client, &config).await;
 
     let detected = detect_player(&config.player_command);
     let (player_detected, player_message) = match detected {
@@ -1043,6 +1132,7 @@ pub async fn test_media_stack(db: tauri::State<'_, Database>) -> Result<StackSta
         radarr,
         sonarr,
         qbittorrent,
+        torrserver,
         player_detected,
         player_message,
     })
@@ -2607,4 +2697,852 @@ pub async fn cancel_active_download(
         .map_err(|e| format!("{source} cancel error: {e}"))?;
 
     Ok("Download canceled and removed from queue.".to_string())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArrReleaseQualityInner {
+    name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArrReleaseQuality {
+    quality: Option<ArrReleaseQualityInner>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArrRelease {
+    title: Option<String>,
+    protocol: Option<String>,
+    seeders: Option<i64>,
+    size: Option<u64>,
+    approved: Option<bool>,
+    #[serde(default)]
+    custom_format_score: i64,
+    info_hash: Option<String>,
+    magnet_url: Option<String>,
+    download_url: Option<String>,
+    full_season: Option<bool>,
+    quality: Option<ArrReleaseQuality>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TorrServerFileStat {
+    id: i64,
+    path: String,
+    length: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TorrServerTorrent {
+    hash: Option<String>,
+    stat_string: Option<String>,
+    active_peers: Option<i64>,
+    total_peers: Option<i64>,
+    file_stats: Option<Vec<TorrServerFileStat>>,
+}
+
+fn emit_stream_status(app: &AppHandle, stage: &str, message: impl Into<String>) {
+    let _ = app.emit(
+        "stream:status",
+        StreamStatusEvent {
+            stage: stage.to_string(),
+            message: message.into(),
+        },
+    );
+}
+
+fn is_video_filename(path_str: &str) -> bool {
+    Path::new(path_str)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+        .unwrap_or(false)
+}
+
+fn is_unwanted_stream_title(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    let norm = format!(" {} ", normalize_text(&lower));
+    [
+        " cam ",
+        " hdcam ",
+        " camrip ",
+        " telesync ",
+        " hdts ",
+        " ts ",
+        " telecine ",
+        " tc ",
+        " workprint ",
+        " dvdscr ",
+        " br disk ",
+        " brdisk ",
+        " 2160p ",
+        " 4k ",
+        " remux ",
+    ]
+    .iter()
+    .any(|bad| norm.contains(bad))
+}
+
+fn rank_stream_releases(releases: Vec<ArrRelease>, is_tv: bool) -> Vec<ArrRelease> {
+    let torrents: Vec<ArrRelease> = releases
+        .into_iter()
+        .filter(|r| {
+            r.protocol
+                .as_deref()
+                .map(|p| p.eq_ignore_ascii_case("torrent"))
+                .unwrap_or(false)
+        })
+        .filter(|r| {
+            r.magnet_url
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+                || r.download_url
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+                || r.info_hash
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+        })
+        .collect();
+
+    let mut chosen: Vec<ArrRelease> = torrents
+        .iter()
+        .filter(|r| r.approved.unwrap_or(false) && r.seeders.unwrap_or(0) > 0)
+        .cloned()
+        .collect();
+
+    if chosen.is_empty() {
+        chosen = torrents
+            .iter()
+            .filter(|r| {
+                r.seeders.unwrap_or(0) > 0
+                    && !is_unwanted_stream_title(r.title.as_deref().unwrap_or(""))
+            })
+            .cloned()
+            .collect();
+    }
+
+    if chosen.is_empty() {
+        chosen = torrents
+            .into_iter()
+            .filter(|r| r.seeders.unwrap_or(0) > 0)
+            .collect();
+    }
+
+    chosen.sort_by(|a, b| {
+        let a_seeders = a.seeders.unwrap_or(0);
+        let b_seeders = b.seeders.unwrap_or(0);
+        let a_single = if is_tv && !a.full_season.unwrap_or(false) && a_seeders >= 2 {
+            1
+        } else {
+            0
+        };
+        let b_single = if is_tv && !b.full_season.unwrap_or(false) && b_seeders >= 2 {
+            1
+        } else {
+            0
+        };
+
+        let size_tier = |size: Option<u64>, full_season: bool| -> i32 {
+            let bytes = size.unwrap_or(0);
+            if bytes == 0 || full_season {
+                return 1;
+            }
+            let gib = bytes / (1024 * 1024 * 1024);
+            if is_tv {
+                if gib <= 4 { 2 } else if gib <= 8 { 1 } else { 0 }
+            } else if gib <= 8 {
+                2
+            } else if gib <= 16 {
+                1
+            } else {
+                0
+            }
+        };
+
+        let a_size_tier = size_tier(a.size, a.full_season.unwrap_or(false));
+        let b_size_tier = size_tier(b.size, b.full_season.unwrap_or(false));
+
+        b_single
+            .cmp(&a_single)
+            .then_with(|| b.custom_format_score.cmp(&a.custom_format_score))
+            .then_with(|| b_size_tier.cmp(&a_size_tier))
+            .then_with(|| b_seeders.cmp(&a_seeders))
+    });
+
+    chosen
+}
+
+fn select_stream_file(
+    files: &[TorrServerFileStat],
+    episode_target: Option<(i64, i64)>,
+    is_full_season: bool,
+) -> Option<TorrServerFileStat> {
+    let videos: Vec<&TorrServerFileStat> = files
+        .iter()
+        .filter(|f| is_video_filename(&f.path))
+        .collect();
+    if videos.is_empty() {
+        return None;
+    }
+
+    let non_sample: Vec<&TorrServerFileStat> = videos
+        .iter()
+        .copied()
+        .filter(|f| !f.path.to_ascii_lowercase().contains("sample"))
+        .collect();
+    let pool = if non_sample.is_empty() {
+        &videos
+    } else {
+        &non_sample
+    };
+
+    if let Some((season, episode)) = episode_target {
+        let matched = pool
+            .iter()
+            .copied()
+            .filter(|f| matches_episode_code(&f.path.to_ascii_lowercase(), season, episode))
+            .max_by_key(|f| f.length);
+        if let Some(ep_file) = matched {
+            return Some(ep_file.clone());
+        }
+        if is_full_season {
+            return None;
+        }
+    }
+
+    pool.iter().copied().max_by_key(|f| f.length).cloned()
+}
+
+fn build_magnet_from_hash(info_hash: &str, title: &str) -> String {
+    format!(
+        "magnet:?xt=urn:btih:{}&dn={}",
+        info_hash.trim(),
+        form_encode_component(title)
+    )
+}
+
+async fn add_link_to_torrserver(
+    client: &Client,
+    ts_base: &str,
+    link: &str,
+    title: &str,
+) -> Result<String, String> {
+    let resp = client
+        .post(format!("{ts_base}/torrents"))
+        .json(&json!({
+            "action": "add",
+            "link": link,
+            "title": title,
+            "save_to_db": false
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach TorrServer: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("TorrServer returned HTTP {}", resp.status()));
+    }
+
+    let info: TorrServerTorrent = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid TorrServer response: {e}"))?;
+
+    info.hash
+        .filter(|h| !h.trim().is_empty())
+        .ok_or_else(|| "TorrServer did not return a torrent hash.".to_string())
+}
+
+async fn sleep_ms(ms: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+    })
+    .await;
+}
+
+async fn resolve_via_torrserver(
+    app: &AppHandle,
+    client: &Client,
+    ts_base: &str,
+    candidates: Vec<ArrRelease>,
+    episode_target: Option<(i64, i64)>,
+) -> Result<StreamResolution, String> {
+    if candidates.is_empty() {
+        return Err("No streamable torrent releases were found from your indexers.".to_string());
+    }
+
+    let mut last_error = "Could not connect to peers for this stream.".to_string();
+
+    for (idx, release) in candidates.into_iter().take(3).enumerate() {
+        let title = release
+            .title
+            .clone()
+            .unwrap_or_else(|| "Media Stream".to_string());
+        let quality = release
+            .quality
+            .as_ref()
+            .and_then(|q| q.quality.as_ref())
+            .and_then(|q| q.name.clone());
+        let seeders = release.seeders;
+        let is_full_season = release.full_season.unwrap_or(false);
+
+        let desc = match (&quality, seeders) {
+            (Some(q), Some(s)) => format!("{q} • {s} seeders"),
+            (Some(q), None) => q.clone(),
+            (None, Some(s)) => format!("{s} seeders"),
+            (None, None) => "best match".to_string(),
+        };
+
+        if idx == 0 {
+            emit_stream_status(app, "connecting", format!("Found {desc} — connecting..."));
+        } else {
+            emit_stream_status(
+                app,
+                "connecting",
+                format!("Trying backup stream ({desc})..."),
+            );
+        }
+
+        let mut links: Vec<String> = Vec::new();
+        if let Some(m) = release.magnet_url.as_deref().filter(|s| !s.trim().is_empty()) {
+            links.push(m.trim().to_string());
+        }
+        if let Some(d) = release.download_url.as_deref().filter(|s| !s.trim().is_empty()) {
+            links.push(d.trim().to_string());
+        }
+        if let Some(h) = release.info_hash.as_deref().filter(|s| !s.trim().is_empty()) {
+            links.push(build_magnet_from_hash(h, &title));
+        }
+
+        let mut added_hash: Option<String> = None;
+        for link in links {
+            match add_link_to_torrserver(client, ts_base, &link, &title).await {
+                Ok(h) => {
+                    added_hash = Some(h);
+                    break;
+                }
+                Err(err) => {
+                    last_error = err;
+                }
+            }
+        }
+
+        let Some(hash) = added_hash else {
+            continue;
+        };
+
+        // Wait up to 18s for TorrServer to fetch torrent metadata & file list
+        let mut selected_file: Option<TorrServerFileStat> = None;
+        for poll_idx in 0..36 {
+            if let Ok(resp) = client
+                .post(format!("{ts_base}/torrents"))
+                .json(&json!({
+                    "action": "get",
+                    "hash": hash
+                }))
+                .send()
+                .await
+            {
+                if let Ok(info) = resp.json::<TorrServerTorrent>().await {
+                    if let Some(files) = info.file_stats.as_deref().filter(|f| !f.is_empty()) {
+                        selected_file = select_stream_file(files, episode_target, is_full_season);
+                        break;
+                    }
+                    if poll_idx > 0 && poll_idx % 4 == 0 {
+                        let active = info.active_peers.unwrap_or(0);
+                        let total = info.total_peers.unwrap_or(0);
+                        if total > 0 {
+                            emit_stream_status(
+                                app,
+                                "buffering",
+                                format!("Connecting to peers ({active}/{total}) — {desc}..."),
+                            );
+                        } else if let Some(stat) = info.stat_string.as_deref() {
+                            emit_stream_status(app, "buffering", format!("{stat} ({desc})..."));
+                        }
+                    }
+                }
+            }
+            sleep_ms(500).await;
+        }
+
+        if let Some(file) = selected_file {
+            let file_name = Path::new(&file.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("video.mkv");
+            let stream_url = format!(
+                "{ts_base}/stream/{}?link={}&index={}&play",
+                form_encode_component(file_name),
+                form_encode_component(&hash),
+                file.id
+            );
+            emit_stream_status(app, "ready", format!("Starting player ({desc})..."));
+            return Ok(StreamResolution {
+                stream_url,
+                is_local: false,
+                torrserver_hash: Some(hash),
+                release_title: Some(title),
+                quality,
+                seeders,
+                size_bytes: Some(file.length),
+            });
+        }
+
+        // Timed out or episode file not in pack — clean up and try next candidate
+        remove_torrserver_hash(ts_base, &hash).await;
+        last_error = format!("Stream candidate '{title}' did not load video metadata in time.");
+    }
+
+    Err(last_error)
+}
+
+async fn validate_arr_indexers_ready(
+    client: &Client,
+    name: &str,
+    base: &str,
+    api_key: &str,
+) -> Result<(), String> {
+    if let Ok(resp) = client
+        .get(format!("{base}/api/v3/indexer"))
+        .header("X-Api-Key", api_key)
+        .send()
+        .await
+    {
+        if let Ok(indexers) = resp.json::<Vec<Value>>().await {
+            if indexers.is_empty() {
+                return Err(format!(
+                    "No indexers configured in {name}. Add indexers in Prowlarr and sync with {name}."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_torrserver_ready(client: &Client, config: &AppConfig) -> Result<String, String> {
+    let ts_base = config.torrserver_url.trim().trim_end_matches('/').to_string();
+    if ts_base.is_empty() {
+        return Err(
+            "TorrServer URL is not configured. Open Settings and set TorrServer URL (default: http://localhost:8090)."
+                .to_string(),
+        );
+    }
+    match client.get(format!("{ts_base}/echo")).send().await {
+        Ok(resp) if resp.status().is_success() => Ok(ts_base),
+        Ok(resp) => Err(format!(
+            "TorrServer at {ts_base} returned HTTP {}. Make sure the torrserver container is running.",
+            resp.status()
+        )),
+        Err(_) => Err(format!(
+            "Cannot reach TorrServer at {ts_base}. Start the torrserver Docker container (`docker compose up -d torrserver`)."
+        )),
+    }
+}
+
+#[tauri::command]
+pub async fn resolve_movie_stream(
+    app: AppHandle,
+    db: tauri::State<'_, Database>,
+    tmdb_id: i64,
+    title: Option<String>,
+    release_date: Option<String>,
+) -> Result<StreamResolution, String> {
+    let config = get_config(&db)?;
+    let quick_client = build_client()?;
+
+    // 1. Check if movie is already downloaded locally (instant playback!)
+    if let Some(local_path) =
+        find_local_movie_file(&config.media_dir, tmdb_id, title.as_deref(), release_date.as_deref())
+    {
+        let size_bytes = fs::metadata(&local_path).ok().map(|m| m.len());
+        return Ok(StreamResolution {
+            stream_url: local_path,
+            is_local: true,
+            torrserver_hash: None,
+            release_title: title,
+            quality: Some("Local".to_string()),
+            seeders: None,
+            size_bytes,
+        });
+    }
+
+    if !has_arr_credentials(&config.radarr_url, &config.radarr_api_key) {
+        return Err(
+            "Radarr is not configured. Open Settings and add your Radarr URL & API key."
+                .to_string(),
+        );
+    }
+
+    emit_stream_status(&app, "checking", "Connecting to TorrServer...");
+    let ts_base = ensure_torrserver_ready(&quick_client, &config).await?;
+
+    let base = config.radarr_url.trim_end_matches('/');
+    validate_arr_indexers_ready(&quick_client, "Radarr", base, &config.radarr_api_key).await?;
+
+    // 2. Find or register movie in Radarr (unmonitored so qBittorrent does NOT download it)
+    let existing: Vec<RadarrMovie> = quick_client
+        .get(format!("{base}/api/v3/movie?tmdbId={tmdb_id}"))
+        .header("X-Api-Key", &config.radarr_api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Radarr: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Radarr returned an error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Radarr response: {e}"))?;
+
+    let movie_id = if let Some(movie) = existing.into_iter().next() {
+        if movie.has_file.unwrap_or(false) {
+            if let Some(local_path) = resolve_container_path(
+                &config.media_dir,
+                movie.movie_file.as_ref().and_then(|f| f.path.as_deref()),
+                movie.path.as_deref(),
+                movie
+                    .movie_file
+                    .as_ref()
+                    .and_then(|f| f.relative_path.as_deref()),
+            ) {
+                let size_bytes = movie
+                    .movie_file
+                    .as_ref()
+                    .and_then(|f| f.size)
+                    .or_else(|| fs::metadata(&local_path).ok().map(|m| m.len()));
+                return Ok(StreamResolution {
+                    stream_url: local_path,
+                    is_local: true,
+                    torrserver_hash: None,
+                    release_title: Some(movie.title),
+                    quality: Some("Local".to_string()),
+                    seeders: None,
+                    size_bytes,
+                });
+            }
+        }
+        movie.id
+    } else {
+        emit_stream_status(&app, "searching", "Looking up movie in Radarr...");
+        let root_folders: Vec<RootFolder> = quick_client
+            .get(format!("{base}/api/v3/rootfolder"))
+            .header("X-Api-Key", &config.radarr_api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch Radarr root folders: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Radarr root folders error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Radarr root folders response: {e}"))?;
+
+        let root_folder = root_folders
+            .iter()
+            .find(|f| f.accessible.unwrap_or(true))
+            .map(|f| f.path.clone())
+            .ok_or_else(|| {
+                "No accessible Root Folder configured in Radarr (add /data/media/movies in Radarr)."
+                    .to_string()
+            })?;
+
+        let profiles: Vec<QualityProfile> = quick_client
+            .get(format!("{base}/api/v3/qualityprofile"))
+            .header("X-Api-Key", &config.radarr_api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch Radarr quality profiles: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Radarr quality profiles error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Radarr quality profiles response: {e}"))?;
+
+        let quality_profile_id = select_preferred_quality_profile_id(&profiles)
+            .ok_or_else(|| "No Quality Profile configured in Radarr.".to_string())?;
+
+        let mut lookup: Value = quick_client
+            .get(format!("{base}/api/v3/movie/lookup/tmdb?tmdbId={tmdb_id}"))
+            .header("X-Api-Key", &config.radarr_api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to look up movie in Radarr: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Radarr movie lookup failed: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Radarr lookup payload: {e}"))?;
+
+        if let Some(obj) = lookup.as_object_mut() {
+            obj.insert("qualityProfileId".to_string(), json!(quality_profile_id));
+            obj.insert("rootFolderPath".to_string(), json!(root_folder));
+            obj.insert("monitored".to_string(), json!(false));
+            obj.insert(
+                "addOptions".to_string(),
+                json!({ "searchForMovie": false }),
+            );
+        }
+
+        let created: RadarrMovie = quick_client
+            .post(format!("{base}/api/v3/movie"))
+            .header("X-Api-Key", &config.radarr_api_key)
+            .json(&lookup)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to register movie in Radarr: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Radarr rejected movie lookup: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Radarr add-movie response: {e}"))?;
+
+        created.id
+    };
+
+    // 3. Query Radarr indexers for available releases
+    emit_stream_status(
+        &app,
+        "searching",
+        "Searching for best 720p/1080p stream...",
+    );
+    let stream_client = build_stream_client()?;
+    let releases: Vec<ArrRelease> = stream_client
+        .get(format!("{base}/api/v3/release?movieId={movie_id}"))
+        .header("X-Api-Key", &config.radarr_api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to search releases in Radarr: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Radarr release search error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Radarr release list: {e}"))?;
+
+    let ranked = rank_stream_releases(releases, false);
+    resolve_via_torrserver(&app, &stream_client, &ts_base, ranked, None).await
+}
+
+#[tauri::command]
+pub async fn resolve_tv_stream(
+    app: AppHandle,
+    db: tauri::State<'_, Database>,
+    tmdb_id: i64,
+    season_number: i64,
+    episode_number: i64,
+    title: Option<String>,
+) -> Result<StreamResolution, String> {
+    let config = get_config(&db)?;
+    let quick_client = build_client()?;
+
+    // 1. Check if episode is already downloaded locally (instant playback!)
+    if let Some(local_path) = find_local_episode_file(
+        &config.media_dir,
+        tmdb_id,
+        season_number,
+        episode_number,
+        title.as_deref(),
+    ) {
+        let size_bytes = fs::metadata(&local_path).ok().map(|m| m.len());
+        return Ok(StreamResolution {
+            stream_url: local_path,
+            is_local: true,
+            torrserver_hash: None,
+            release_title: title,
+            quality: Some("Local".to_string()),
+            seeders: None,
+            size_bytes,
+        });
+    }
+
+    if !has_arr_credentials(&config.sonarr_url, &config.sonarr_api_key) {
+        return Err(
+            "Sonarr is not configured. Open Settings and add your Sonarr URL & API key."
+                .to_string(),
+        );
+    }
+
+    emit_stream_status(&app, "checking", "Connecting to TorrServer...");
+    let ts_base = ensure_torrserver_ready(&quick_client, &config).await?;
+
+    let base = config.sonarr_url.trim_end_matches('/');
+    validate_arr_indexers_ready(&quick_client, "Sonarr", base, &config.sonarr_api_key).await?;
+
+    // 2. Find or register series in Sonarr (unmonitored so qBittorrent does NOT download it)
+    let series = match find_sonarr_series_by_tmdb(&quick_client, base, &config.sonarr_api_key, tmdb_id).await {
+        Some(existing) => existing,
+        None => {
+            emit_stream_status(&app, "searching", "Looking up TV series in Sonarr...");
+            let root_folders: Vec<RootFolder> = quick_client
+                .get(format!("{base}/api/v3/rootfolder"))
+                .header("X-Api-Key", &config.sonarr_api_key)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch Sonarr root folders: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Sonarr root folders error: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Sonarr root folders response: {e}"))?;
+
+            let root_folder = root_folders
+                .iter()
+                .find(|f| f.accessible.unwrap_or(true))
+                .map(|f| f.path.clone())
+                .ok_or_else(|| {
+                    "No accessible Root Folder configured in Sonarr (add /data/media/tv in Sonarr)."
+                        .to_string()
+                })?;
+
+            let profiles: Vec<QualityProfile> = quick_client
+                .get(format!("{base}/api/v3/qualityprofile"))
+                .header("X-Api-Key", &config.sonarr_api_key)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch Sonarr quality profiles: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Sonarr quality profiles error: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Sonarr quality profiles response: {e}"))?;
+
+            let quality_profile_id = select_preferred_quality_profile_id(&profiles)
+                .ok_or_else(|| "No Quality Profile configured in Sonarr.".to_string())?;
+
+            let lookup_list: Vec<Value> = quick_client
+                .get(format!("{base}/api/v3/series/lookup?term=tmdb:{tmdb_id}"))
+                .header("X-Api-Key", &config.sonarr_api_key)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to look up TV series in Sonarr: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Sonarr series lookup failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Sonarr lookup response: {e}"))?;
+
+            let mut lookup = lookup_list
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("Series with TMDB ID {tmdb_id} was not found in Sonarr."))?;
+
+            if let Some(obj) = lookup.as_object_mut() {
+                obj.insert("qualityProfileId".to_string(), json!(quality_profile_id));
+                obj.insert("rootFolderPath".to_string(), json!(root_folder));
+                obj.insert("monitored".to_string(), json!(false));
+                obj.insert("seasonFolder".to_string(), json!(true));
+                obj.insert(
+                    "addOptions".to_string(),
+                    json!({
+                        "monitor": "none",
+                        "searchForMissingEpisodes": false,
+                        "searchForCutoffUnmetEpisodes": false
+                    }),
+                );
+            }
+
+            quick_client
+                .post(format!("{base}/api/v3/series"))
+                .header("X-Api-Key", &config.sonarr_api_key)
+                .json(&lookup)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to register series in Sonarr: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Sonarr rejected series lookup: {e}"))?
+                .json::<SonarrSeries>()
+                .await
+                .map_err(|e| format!("Invalid Sonarr add-series response: {e}"))?
+        }
+    };
+
+    // 3. Find the specific episode in Sonarr
+    let episodes: Vec<SonarrEpisode> = quick_client
+        .get(format!(
+            "{base}/api/v3/episode?seriesId={}&seasonNumber={season_number}&includeEpisodeFile=true",
+            series.id
+        ))
+        .header("X-Api-Key", &config.sonarr_api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch Sonarr episodes: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Sonarr episodes error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Sonarr episodes response: {e}"))?;
+
+    let ep = episodes
+        .into_iter()
+        .find(|e| e.episode_number == episode_number)
+        .ok_or_else(|| format!("S{season_number:02}E{episode_number:02} not found in Sonarr."))?;
+
+    if ep.has_file.unwrap_or(false) {
+        if let Some(local_path) = resolve_container_path(
+            &config.media_dir,
+            ep.episode_file.as_ref().and_then(|f| f.path.as_deref()),
+            series.path.as_deref(),
+            ep.episode_file
+                .as_ref()
+                .and_then(|f| f.relative_path.as_deref()),
+        ) {
+            let size_bytes = ep
+                .episode_file
+                .as_ref()
+                .and_then(|f| f.size)
+                .or_else(|| fs::metadata(&local_path).ok().map(|m| m.len()));
+            return Ok(StreamResolution {
+                stream_url: local_path,
+                is_local: true,
+                torrserver_hash: None,
+                release_title: ep.title.or(title),
+                quality: Some("Local".to_string()),
+                seeders: None,
+                size_bytes,
+            });
+        }
+    }
+
+    // 4. Search releases for this episode in Sonarr
+    emit_stream_status(
+        &app,
+        "searching",
+        format!("Searching for S{season_number:02}E{episode_number:02} stream..."),
+    );
+    let stream_client = build_stream_client()?;
+    let releases: Vec<ArrRelease> = stream_client
+        .get(format!("{base}/api/v3/release?episodeId={}", ep.id))
+        .header("X-Api-Key", &config.sonarr_api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to search releases in Sonarr: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Sonarr release search error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Sonarr release list: {e}"))?;
+
+    let ranked = rank_stream_releases(releases, true);
+    resolve_via_torrserver(
+        &app,
+        &stream_client,
+        &ts_base,
+        ranked,
+        Some((season_number, episode_number)),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_media_stream(
+    db: tauri::State<'_, Database>,
+    hash: String,
+) -> Result<(), String> {
+    let config = get_config(&db)?;
+    remove_torrserver_hash(&config.torrserver_url, &hash).await;
+    Ok(())
 }

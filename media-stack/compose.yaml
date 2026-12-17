@@ -78,3 +78,18 @@ services:
     ports:
       - "8989:8989"
     restart: unless-stopped
+
+  torrserver:
+    image: ghcr.io/yourok/torrserver:latest
+    container_name: torrserver
+    environment:
+      - TS_PORT=8090
+      - TS_CONF_PATH=/opt/ts/config
+      - TS_TORR_DIR=/opt/ts/torrents
+      - TS_DONTKILL=1
+      - TS_HTTPAUTH=0
+    volumes:
+      - ./config/torrserver:/opt/ts/config
+    ports:
+      - "8090:8090"
+    restart: unless-stopped

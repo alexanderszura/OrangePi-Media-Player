@@ -57,6 +57,42 @@
   gap: 10px;
 }
 
+.play-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.play-button-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-muted);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.play-button-secondary:hover,
+.play-button-secondary:focus-visible {
+  border-color: rgba(255, 157, 61, 0.45);
+  color: var(--text);
+  background: rgba(255, 157, 61, 0.12);
+}
+
+.play-button-secondary:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 .play-button-labeled {
   display: inline-flex;
   align-items: center;

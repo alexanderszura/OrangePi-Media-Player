@@ -61,7 +61,7 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
                     <span className="episode-runtime">{episode.runtime} min</span>
                 ) : null}
                 {availability?.state === "available" && (
-                    <span className="badge badge--accent">Ready to Play</span>
+                    <span className="badge badge--accent">Downloaded</span>
                 )}
                 {availability?.state === "downloading" && (
                     <span className="badge">
@@ -69,9 +69,6 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
                             ? "Finishing up..."
                             : `Downloading${availability.progress != null && availability.progress > 0 ? ` ${Math.round(availability.progress)}%` : "..."}`}
                     </span>
-                )}
-                {availability?.state === "monitored" && (
-                    <span className="badge">Searching...</span>
                 )}
             </div>
 

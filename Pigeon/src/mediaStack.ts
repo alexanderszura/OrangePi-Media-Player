@@ -10,6 +10,7 @@ export interface AppConfig {
   qbittorrent_url: string;
   qbittorrent_username: string;
   qbittorrent_password: string;
+  torrserver_url: string;
   player_command: string;
   player_extra_args: string;
 }
@@ -59,8 +60,24 @@ export interface StackStatus {
   radarr: ServiceHealth;
   sonarr: ServiceHealth;
   qbittorrent: ServiceHealth;
+  torrserver: ServiceHealth;
   player_detected: string | null;
   player_message: string;
+}
+
+export interface StreamResolution {
+  stream_url: string;
+  is_local: boolean;
+  torrserver_hash: string | null;
+  release_title: string | null;
+  quality: string | null;
+  seeders: number | null;
+  size_bytes: number | null;
+}
+
+export interface StreamStatusEvent {
+  stage: string;
+  message: string;
 }
 
 export interface DownloadRequestResult {
@@ -84,6 +101,7 @@ export interface PlayLocalMediaRequest {
   releaseDate?: string | null;
   posterPath?: string | null;
   backdropPath?: string | null;
+  streamHash?: string | null;
 }
 
 export interface PlaybackResult {
@@ -102,6 +120,7 @@ const DEFAULT_CONFIG: AppConfig = {
   qbittorrent_url: "http://localhost:8080",
   qbittorrent_username: "admin",
   qbittorrent_password: "",
+  torrserver_url: "http://localhost:8090",
   player_command: "auto",
   player_extra_args: "",
 };
@@ -150,6 +169,12 @@ export async function testMediaStack(): Promise<StackStatus> {
         message: "Requires desktop Tauri runtime",
       },
       qbittorrent: {
+        configured: false,
+        reachable: false,
+        version: null,
+        message: "Requires desktop Tauri runtime",
+      },
+      torrserver: {
         configured: false,
         reachable: false,
         version: null,
@@ -246,6 +271,52 @@ export async function playLocalMedia(
 export async function stopExternalPlayer(): Promise<void> {
   if (!isTauri()) return;
   await invoke("stop_external_player");
+}
+
+export async function resolveMovieStream(
+  tmdbId: number,
+  title?: string | null,
+  releaseDate?: string | null,
+): Promise<StreamResolution> {
+  if (!isTauri()) {
+    throw new Error("Streaming requires the desktop Tauri runtime.");
+  }
+  return await invoke<StreamResolution>("resolve_movie_stream", {
+    tmdbId,
+    title: title ?? null,
+    releaseDate: releaseDate ?? null,
+  });
+}
+
+export async function resolveTvStream(
+  tmdbId: number,
+  seasonNumber: number,
+  episodeNumber: number,
+  title?: string | null,
+): Promise<StreamResolution> {
+  if (!isTauri()) {
+    throw new Error("Streaming requires the desktop Tauri runtime.");
+  }
+  return await invoke<StreamResolution>("resolve_tv_stream", {
+    tmdbId,
+    seasonNumber,
+    episodeNumber,
+    title: title ?? null,
+  });
+}
+
+export async function stopMediaStream(hash: string): Promise<void> {
+  if (!isTauri() || !hash) return;
+  await invoke("stop_media_stream", { hash });
+}
+
+export async function listenStreamStatus(
+  handler: (status: StreamStatusEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return await listen<StreamStatusEvent>("stream:status", (event) => {
+    handler(event.payload);
+  });
 }
 
 export interface MediaTrack {

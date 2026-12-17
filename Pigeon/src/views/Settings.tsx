@@ -129,7 +129,7 @@ export default function Settings() {
         <div>
           <h1>Media Stack &amp; Player Settings</h1>
           <p className="settings-subtitle">
-            Configure local media folders, Radarr/Sonarr download automation, and the native OS video player.
+            Configure TorrServer direct streaming, Radarr/Sonarr release search, local folders, and the native OS video player.
           </p>
         </div>
       </div>
@@ -227,7 +227,21 @@ export default function Settings() {
           </div>
 
           <div className="settings-field settings-field--full">
-            <label htmlFor="qbit-url">qBittorrent URL (live download % &amp; speed)</label>
+            <label htmlFor="torrserver-url">TorrServer URL (Direct RAM Streaming)</label>
+            <input
+              id="torrserver-url"
+              type="text"
+              value={config.torrserver_url}
+              onChange={(e) => updateField("torrserver_url", e.target.value)}
+              placeholder="http://localhost:8090"
+            />
+            <span className="settings-hint">
+              Streams movies &amp; episodes straight to mpv from RAM without saving large files to disk.
+            </span>
+          </div>
+
+          <div className="settings-field settings-field--full">
+            <label htmlFor="qbit-url">qBittorrent URL (optional offline downloads)</label>
             <input
               id="qbit-url"
               type="text"
@@ -354,7 +368,21 @@ export default function Settings() {
 
             <div className="settings-status-item">
               <div className="settings-status-item__title">
-                <span>qBittorrent (Live %)</span>
+                <span>TorrServer (Streaming)</span>
+                <span
+                  className={`settings-pill ${
+                    status.torrserver.reachable ? "settings-pill--ok" : "settings-pill--warn"
+                  }`}
+                >
+                  {status.torrserver.reachable ? "Ready" : "Offline"}
+                </span>
+              </div>
+              <span className="settings-status-item__msg">{status.torrserver.message}</span>
+            </div>
+
+            <div className="settings-status-item">
+              <div className="settings-status-item__title">
+                <span>qBittorrent (Downloads)</span>
                 <span
                   className={`settings-pill ${
                     status.qbittorrent.reachable ? "settings-pill--ok" : "settings-pill--warn"

@@ -83,6 +83,8 @@ pub struct AppConfig {
     pub qbittorrent_username: String,
     #[serde(default)]
     pub qbittorrent_password: String,
+    #[serde(default = "default_torrserver_url")]
+    pub torrserver_url: String,
     pub player_command: String,
     pub player_extra_args: String,
 }
@@ -94,6 +96,11 @@ fn default_qbittorrent_url() -> String {
 
 fn default_qbittorrent_username() -> String {
     std::env::var("PIGEON_QBITTORRENT_USER").unwrap_or_else(|_| "admin".to_string())
+}
+
+fn default_torrserver_url() -> String {
+    std::env::var("PIGEON_TORRSERVER_URL")
+        .unwrap_or_else(|_| "http://localhost:8090".to_string())
 }
 
 impl Default for AppConfig {
@@ -109,6 +116,7 @@ impl Default for AppConfig {
             qbittorrent_url: default_qbittorrent_url(),
             qbittorrent_username: default_qbittorrent_username(),
             qbittorrent_password: std::env::var("PIGEON_QBITTORRENT_PASS").unwrap_or_default(),
+            torrserver_url: default_torrserver_url(),
             player_command: std::env::var("PIGEON_PLAYER")
                 .unwrap_or_else(|_| "auto".to_string()),
             player_extra_args: std::env::var("PIGEON_PLAYER_ARGS").unwrap_or_default(),
@@ -174,6 +182,7 @@ pub fn load_app_config(conn: &Connection) -> Result<AppConfig, String> {
             "qbittorrent_url" => config.qbittorrent_url = value,
             "qbittorrent_username" => config.qbittorrent_username = value,
             "qbittorrent_password" => config.qbittorrent_password = value,
+            "torrserver_url" => config.torrserver_url = value,
             "player_command" => config.player_command = value,
             "player_extra_args" => config.player_extra_args = value,
             _ => {}
@@ -205,6 +214,11 @@ pub async fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) 
             .to_string(),
         qbittorrent_username: config.qbittorrent_username.trim().to_string(),
         qbittorrent_password: config.qbittorrent_password,
+        torrserver_url: config
+            .torrserver_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string(),
         player_command: if config.player_command.trim().is_empty() {
             "auto".to_string()
         } else {
@@ -222,6 +236,7 @@ pub async fn save_app_config(db: tauri::State<'_, Database>, config: AppConfig) 
         ("qbittorrent_url", normalized.qbittorrent_url.as_str()),
         ("qbittorrent_username", normalized.qbittorrent_username.as_str()),
         ("qbittorrent_password", normalized.qbittorrent_password.as_str()),
+        ("torrserver_url", normalized.torrserver_url.as_str()),
         ("player_command", normalized.player_command.as_str()),
         ("player_extra_args", normalized.player_extra_args.as_str()),
     ];
