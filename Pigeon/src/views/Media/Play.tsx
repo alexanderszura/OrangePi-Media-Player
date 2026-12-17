@@ -112,26 +112,36 @@ export default function Play({ type }: PlayProps) {
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [playerState, setPlayerState] = useState<PlayerStateEvent | null>(null);
 
-  const launchedRef = useRef(false);
-  const cancelledRef = useRef(false);
+  const runIdRef = useRef(0);
+  const playerStartedRef = useRef(false);
   const activeStreamHashRef = useRef<string | null>(null);
   const metadataRef = useRef<WatchMetadata | undefined>(undefined);
 
   useEffect(() => {
+    let disposed = false;
     let unlistenMpv: (() => void) | undefined;
     let unlistenStream: (() => void) | undefined;
     void listenMpvState((nextState) => {
-      setPlayerState(nextState);
+      if (!disposed) setPlayerState(nextState);
     }).then((fn) => {
-      unlistenMpv = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlistenMpv = fn;
+      }
     });
     void listenStreamStatus((status) => {
-      setStreamStatusText(status.message);
+      if (!disposed) setStreamStatusText(status.message);
     }).then((fn) => {
-      unlistenStream = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlistenStream = fn;
+      }
     });
 
     return () => {
+      disposed = true;
       unlistenMpv?.();
       unlistenStream?.();
     };
@@ -139,14 +149,21 @@ export default function Play({ type }: PlayProps) {
 
   const launchNativePlayer = useCallback(
     async (
+      runId: number,
       state: PlayState,
       filePath: string,
       startTime: number,
       meta?: WatchMetadata,
       streamHash?: string | null
     ) => {
+      if (runIdRef.current !== runId) {
+        if (streamHash) void stopMediaStream(streamHash);
+        return;
+      }
+
       setPhase("playing");
       setErrorMessage(null);
+      playerStartedRef.current = true;
       activeStreamHashRef.current = streamHash ?? null;
 
       try {
@@ -163,16 +180,18 @@ export default function Play({ type }: PlayProps) {
           backdropPath: meta?.backdrop_path ?? null,
           streamHash: streamHash ?? null,
         });
+        playerStartedRef.current = false;
         activeStreamHashRef.current = null;
-        if (!cancelledRef.current) {
+        if (runIdRef.current === runId) {
           navigate(-1);
         }
       } catch (err) {
+        playerStartedRef.current = false;
         if (streamHash) {
           void stopMediaStream(streamHash);
         }
         activeStreamHashRef.current = null;
-        if (!cancelledRef.current) {
+        if (runIdRef.current === runId) {
           setPhase("error");
           setErrorMessage(String(err));
         }
@@ -183,7 +202,7 @@ export default function Play({ type }: PlayProps) {
 
   const resolveAndPlay = useCallback(async () => {
     if (!playState) return;
-    cancelledRef.current = false;
+    const runId = ++runIdRef.current;
     setPhase("resolving");
     setErrorMessage(null);
     setDownloadNotice(null);
@@ -205,7 +224,7 @@ export default function Play({ type }: PlayProps) {
         getWatched(mediaId),
         fetchTitleInfo(playState.type, playState.id).catch(() => null),
       ]);
-      if (cancelledRef.current) return;
+      if (runIdRef.current !== runId) return;
 
       const nextMeta: WatchMetadata | undefined = details
         ? {
@@ -237,7 +256,7 @@ export default function Play({ type }: PlayProps) {
           : 0;
 
       if (passedFilePath) {
-        await launchNativePlayer(playState, passedFilePath, startTime, nextMeta, null);
+        await launchNativePlayer(runId, playState, passedFilePath, startTime, nextMeta, null);
         return;
       }
 
@@ -255,7 +274,7 @@ export default function Play({ type }: PlayProps) {
               details?.title
             );
 
-      if (cancelledRef.current) {
+      if (runIdRef.current !== runId) {
         if (resolved.torrserver_hash) {
           void stopMediaStream(resolved.torrserver_hash);
         }
@@ -264,6 +283,7 @@ export default function Play({ type }: PlayProps) {
 
       setStreamInfo(resolved);
       await launchNativePlayer(
+        runId,
         playState,
         resolved.stream_url,
         startTime,
@@ -271,7 +291,7 @@ export default function Play({ type }: PlayProps) {
         resolved.torrserver_hash
       );
     } catch (err) {
-      if (!cancelledRef.current) {
+      if (runIdRef.current === runId) {
         setPhase("error");
         setErrorMessage(String(err));
       }
@@ -279,13 +299,15 @@ export default function Play({ type }: PlayProps) {
   }, [playState, getWatched, shouldContinue, passedFilePath, launchNativePlayer]);
 
   useEffect(() => {
-    if (!playState || launchedRef.current) return;
-    launchedRef.current = true;
+    if (!playState) return;
     void resolveAndPlay();
 
     return () => {
-      cancelledRef.current = true;
-      void stopExternalPlayer();
+      runIdRef.current += 1;
+      if (playerStartedRef.current) {
+        playerStartedRef.current = false;
+        void stopExternalPlayer();
+      }
       if (activeStreamHashRef.current) {
         void stopMediaStream(activeStreamHashRef.current);
         activeStreamHashRef.current = null;
@@ -344,7 +366,7 @@ export default function Play({ type }: PlayProps) {
                 type="button"
                 className="player__action-btn"
                 onClick={() => {
-                  cancelledRef.current = true;
+                  runIdRef.current += 1;
                   navigate(-1);
                 }}
               >
@@ -378,7 +400,8 @@ export default function Play({ type }: PlayProps) {
                 type="button"
                 className="player__action-btn player__action-btn--primary"
                 onClick={async () => {
-                  cancelledRef.current = true;
+                  runIdRef.current += 1;
+                  playerStartedRef.current = false;
                   await stopExternalPlayer();
                   if (activeStreamHashRef.current) {
                     await stopMediaStream(activeStreamHashRef.current);
@@ -406,7 +429,6 @@ export default function Play({ type }: PlayProps) {
                 type="button"
                 className="player__action-btn player__action-btn--primary"
                 onClick={() => {
-                  launchedRef.current = false;
                   void resolveAndPlay();
                 }}
               >
