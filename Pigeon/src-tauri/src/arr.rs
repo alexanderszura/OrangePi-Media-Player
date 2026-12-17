@@ -1109,6 +1109,17 @@ pub async fn get_movie_media_status(
                                         .as_deref()
                                         .and_then(|h| qb_map.get(&h.to_ascii_lowercase()));
 
+                                    if let Some(t) = live {
+                                        if t.progress >= 0.999 && t.amount_left == 0 {
+                                            nudge_arr_import_if_ready(
+                                                &client,
+                                                "radarr",
+                                                base,
+                                                &config.radarr_api_key,
+                                            )
+                                            .await;
+                                        }
+                                    }
                                     let pct = live
                                         .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() / 10.0)
                                         .or_else(|| compute_queue_progress(item.size, item.sizeleft));
@@ -1145,7 +1156,7 @@ pub async fn get_movie_media_status(
                                 state: "monitored".to_string(),
                                 file_path: None,
                                 progress: None,
-                                status_text: Some("Searching / waiting for release".to_string()),
+                                status_text: Some("Looking for a 720p/1080p release...".to_string()),
                                 size_bytes: None,
                                 arr_id: Some(movie.id),
                             });
@@ -1507,7 +1518,7 @@ pub async fn request_movie_download(
 
         return Ok(DownloadRequestResult {
             started: true,
-            message: format!("Triggered download search for '{}' in Radarr.", movie.title),
+            message: format!("Searching for '{}'...", movie.title),
         });
     }
 
@@ -1588,7 +1599,7 @@ pub async fn request_movie_download(
 
     Ok(DownloadRequestResult {
         started: true,
-        message: format!("Added '{title}' to Radarr and started searching."),
+        message: format!("Searching for '{title}'..."),
     })
 }
 
@@ -1746,7 +1757,7 @@ pub async fn request_tv_download(
         Ok(DownloadRequestResult {
             started: true,
             message: format!(
-                "Searching for '{}' S{:02}E{:02} in Sonarr.",
+                "Searching for '{}' S{:02}E{:02}...",
                 series.title, season_number, ep_num
             ),
         })
@@ -1784,7 +1795,7 @@ pub async fn request_tv_download(
         Ok(DownloadRequestResult {
             started: true,
             message: format!(
-                "Searching for '{}' Season {} in Sonarr.",
+                "Searching for '{}' Season {}...",
                 series.title, season_number
             ),
         })

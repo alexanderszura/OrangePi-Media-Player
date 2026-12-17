@@ -12,6 +12,7 @@ import { fetchTitleInfo } from "../../api";
 import {
   MediaAvailability,
   PlayerStateEvent,
+  formatFriendlyStatus,
   getEpisodeMediaStatus,
   getMovieMediaStatus,
   listenMpvState,
@@ -395,14 +396,16 @@ export default function Play({ type }: PlayProps) {
               <>
                 <p className="player__subtitle">
                   {availability?.state === "downloading"
-                    ? `Downloading via ${playState.type === "movie" ? "Radarr" : "Sonarr"}${
-                        availability.progress != null
-                          ? ` (${availability.progress.toFixed(1)}%)`
-                          : ""
-                      }${availability.status_text ? ` — ${availability.status_text}` : ""}`
+                    ? (availability.progress ?? 0) >= 99.5
+                      ? "Finishing up — getting your video ready to play..."
+                      : `${formatFriendlyStatus(availability.status_text) || "Downloading"}${
+                          availability.progress != null && availability.progress > 0
+                            ? ` (${Math.round(availability.progress)}%)`
+                            : ""
+                        }`
                     : availability?.state === "monitored"
-                      ? `Monitored in ${playState.type === "movie" ? "Radarr" : "Sonarr"} — waiting for download to finish.`
-                      : "This title isn't downloaded to your media folder yet."}
+                      ? `Searching for ${playState.type === "movie" ? "movie" : "episode"} — looking for a 720p/1080p release...`
+                      : "This title isn't downloaded yet."}
                 </p>
 
                 {availability?.state === "downloading" &&

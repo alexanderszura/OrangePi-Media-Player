@@ -14,6 +14,8 @@ import {
   DownloadsOverview,
   cancelActiveDownload,
   deleteDownloadedMedia,
+  formatFriendlyEta,
+  formatFriendlyStatus,
   getDownloadsOverview,
   playLocalMedia,
 } from "../mediaStack";
@@ -233,9 +235,9 @@ export default function Downloads() {
                                 {formatBytes(item.size_bytes)}
                               </span>
                             )}
-                            <span>{item.status}</span>
+                            <span>{formatFriendlyStatus(item.status)}</span>
                             {item.time_left && (
-                              <span>{item.time_left} left</span>
+                              <span>{formatFriendlyEta(item.time_left)} left</span>
                             )}
                           </div>
 

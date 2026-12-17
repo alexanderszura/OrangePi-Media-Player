@@ -57,11 +57,13 @@ export function EpisodeCard({ episode, details, progress, availability, onStatus
                     <span className="episode-runtime">{episode.runtime} min</span>
                 ) : null}
                 {availability?.state === "available" && (
-                    <span className="badge badge--accent">Downloaded</span>
+                    <span className="badge badge--accent">Ready to Play</span>
                 )}
                 {availability?.state === "downloading" && (
                     <span className="badge">
-                        Downloading{availability.progress != null ? ` ${Math.round(availability.progress)}%` : "..."}
+                        {(availability.progress ?? 0) >= 99.5
+                            ? "Finishing up..."
+                            : `Downloading${availability.progress != null && availability.progress > 0 ? ` ${Math.round(availability.progress)}%` : "..."}`}
                     </span>
                 )}
                 {availability?.state === "monitored" && (

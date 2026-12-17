@@ -378,3 +378,68 @@ export async function cancelActiveDownload(
   }
   return await invoke<string>("cancel_active_download", { source, queueId });
 }
+
+const FRIENDLY_STATUS_MAP: Record<string, string> = {
+  downloading: "Downloading",
+  forceddl: "Downloading",
+  metadl: "Fetching download info",
+  stalleddl: "Waiting for peers",
+  queueddl: "Queued",
+  checkingdl: "Verifying file",
+  checkingup: "Verifying file",
+  checkingresumedata: "Verifying file",
+  allocating: "Preparing storage",
+  uploading: "Finishing up",
+  stalledup: "Finishing up",
+  forcedup: "Finishing up",
+  queuedup: "Finishing up",
+  completed: "Finishing up",
+  pauseddl: "Paused",
+  stoppeddl: "Paused",
+  warning: "Needs attention",
+  delay: "Waiting for release",
+};
+
+export function formatFriendlyEta(rawEta: string | null | undefined): string {
+  if (!rawEta) return "";
+  const trimmed = rawEta.trim();
+  const match = trimmed.match(/^(\d+):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return trimmed;
+
+  const p1 = Number(match[1]);
+  const p2 = Number(match[2]);
+  const p3 = match[3] != null ? Number(match[3]) : null;
+
+  if (p3 != null) {
+    if (p1 > 0) return `${p1}h ${p2}m`;
+    if (p2 > 0) return `${p2}m ${p3}s`;
+    return `${p3}s`;
+  }
+  if (p1 > 0) return `${p1}m ${p2}s`;
+  return `${p2}s`;
+}
+
+export function formatFriendlyStatus(raw: string | null | undefined): string {
+  if (!raw) return "";
+  let text = raw.trim();
+
+  // Humanize trailing "(00:12:34 left)" if present
+  text = text.replace(/\(([0-9:]+)\s+left\)/i, (_full, eta: string) => {
+    const nice = formatFriendlyEta(eta);
+    return nice ? `(${nice} left)` : "";
+  });
+
+  // Split optional "status — detail" or "status (eta)"
+  const dashIdx = text.indexOf(" — ");
+  const headAndParen = dashIdx >= 0 ? text.slice(0, dashIdx) : text;
+  const tail = dashIdx >= 0 ? text.slice(dashIdx) : "";
+
+  const parenIdx = headAndParen.indexOf(" (");
+  const rawHead = (parenIdx >= 0 ? headAndParen.slice(0, parenIdx) : headAndParen).trim();
+  const paren = parenIdx >= 0 ? headAndParen.slice(parenIdx) : "";
+
+  const friendlyHead =
+    FRIENDLY_STATUS_MAP[rawHead.toLowerCase()] ?? rawHead;
+
+  return `${friendlyHead}${paren}${tail}`.trim();
+}

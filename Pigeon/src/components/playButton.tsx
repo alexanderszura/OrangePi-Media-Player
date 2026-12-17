@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { useDataProvider, WatchProgress } from "../dataContext";
 import {
   MediaAvailability,
+  formatFriendlyStatus,
   getEpisodeMediaStatus,
   getMovieMediaStatus,
   requestMovieDownload,
@@ -34,6 +35,7 @@ export function PlayButton({
   const [internalAvailability, setInternalAvailability] =
     useState<MediaAvailability | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [recentlyRequested, setRecentlyRequested] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const { getWatched } = useDataProvider();
@@ -61,6 +63,10 @@ export function PlayButton({
               )
             : null;
       setInternalAvailability(status);
+      if (status?.state === "downloading" || status?.state === "available") {
+        setFeedback(null);
+        setRecentlyRequested(false);
+      }
     } catch {
       // Leave previous availability
     }
@@ -91,7 +97,7 @@ export function PlayButton({
     void load();
   }, [details, episodeData, externalAvailability, getWatched, refreshLocalAvailability]);
 
-  // Poll when downloading/monitored if this button owns its own status
+  // Poll every 2s while searching or downloading so transitions feel instant
   useEffect(() => {
     if (
       externalAvailability !== undefined ||
@@ -102,11 +108,21 @@ export function PlayButton({
 
     const timer = window.setInterval(() => {
       void refreshLocalAvailability();
-    }, 4500);
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [externalAvailability, availability?.state, refreshLocalAvailability]);
 
+  // After ~25s of searching without a grab, switch from active spinner to clickable retry
+  useEffect(() => {
+    if (!recentlyRequested) return;
+    const timer = window.setTimeout(() => {
+      setRecentlyRequested(false);
+    }, 25000);
+    return () => window.clearTimeout(timer);
+  }, [recentlyRequested]);
+
   const mediaName = type === "tv" ? episodeData?.name : details.title;
+  const mediaNoun = type === "tv" ? "episode" : "movie";
 
   const playNavigation = (_continue: boolean) => {
     const navState = {
@@ -136,13 +152,14 @@ export function PlayButton({
               episodeData?.season_number ?? 1,
               episodeData?.episode_number ?? null
             );
+      setRecentlyRequested(true);
       setFeedback(res.message);
       if (externalAvailability === undefined) {
         setInternalAvailability({
           state: "monitored",
           file_path: null,
           progress: null,
-          status_text: "Searching / waiting for release",
+          status_text: `Looking for a 720p/1080p release...`,
           size_bytes: null,
           arr_id: null,
         });
@@ -201,6 +218,8 @@ export function PlayButton({
   const isAvailable = availability?.state === "available" && Boolean(availability.file_path);
   const isDownloading = availability?.state === "downloading";
   const isMonitored = availability?.state === "monitored";
+  const isFinishing = isDownloading && (availability?.progress ?? 0) >= 99.5;
+  const isSearchingActively = requesting || (isMonitored && recentlyRequested);
 
   const handlePrimaryClick = () => {
     if (isAvailable) {
@@ -216,23 +235,40 @@ export function PlayButton({
 
   const renderIcon = () => {
     if (isAvailable) return <FaCirclePlay />;
-    if (requesting || isDownloading) {
+    if (isSearchingActively || isDownloading) {
       return <FaSpinner className="play-button-spin" />;
     }
     return <FaDownload />;
   };
 
+  const hasPartialProgress =
+    watchProgress != null &&
+    watchProgress.total_time > 0 &&
+    watchProgress.time_watched < watchProgress.total_time;
+
   const labelText = isAvailable
-    ? watchProgress
-      ? "Play / Resume"
+    ? hasPartialProgress
+      ? "Resume"
       : "Play"
-    : requesting
-      ? "Requesting..."
-      : isDownloading
-        ? `Downloading${availability?.progress != null ? ` ${Math.round(availability.progress)}%` : "..."}`
-        : isMonitored
-          ? "Monitored (Retry Search)"
-          : "Download";
+    : isSearchingActively
+      ? `Searching for ${mediaNoun}...`
+      : isFinishing
+        ? "Finishing up..."
+        : isDownloading
+          ? availability?.progress != null && availability.progress > 0
+            ? `Downloading — ${Math.round(availability.progress)}%`
+            : "Starting download..."
+          : isMonitored
+            ? `Searching for ${mediaNoun} (Retry)`
+            : showLabel
+              ? `Download ${type === "tv" ? "Episode" : "Movie"}`
+              : "Download";
+
+  const statusLine = feedback
+    ? feedback
+    : !isAvailable && availability?.status_text
+      ? formatFriendlyStatus(availability.status_text)
+      : null;
 
   return (
     <div className={showLabel ? "play-button-group" : undefined}>
@@ -244,7 +280,7 @@ export function PlayButton({
             : `play-button-icon ${isAvailable ? "play-button-icon--ready" : "play-button-icon--download"}`
         }
         aria-label={`${labelText} ${mediaName ?? ""}`.trim()}
-        title={availability?.status_text ?? labelText}
+        title={statusLine ?? labelText}
         disabled={requesting || isDownloading}
         onClick={handlePrimaryClick}
       >
@@ -252,10 +288,8 @@ export function PlayButton({
         {showLabel && <span>{labelText}</span>}
       </button>
 
-      {showLabel && (feedback || (!isAvailable && availability?.status_text)) && (
-        <p className="play-button-feedback">
-          {feedback ?? availability?.status_text}
-        </p>
+      {showLabel && statusLine && (
+        <p className="play-button-feedback">{statusLine}</p>
       )}
 
       {playChoicePopup}
